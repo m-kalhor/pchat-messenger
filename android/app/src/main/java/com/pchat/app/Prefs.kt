@@ -34,6 +34,9 @@ object Prefs {
         theme.value = p.getInt("theme", THEME_SYSTEM)
         textSize.value = p.getInt("text_size", 16)
         wallpaper.value = p.getBoolean("wallpaper", true)
+        // 1.30: the old on/off switch becomes «doodles» (on) or «plain» (off)
+        wallStyle.value = p.getInt("wall_style", if (wallpaper.value) WALL_DOODLE else WALL_PLAIN).coerceIn(0, WALL_PLAIN)
+        black.value = p.getBoolean("black", false)
         diagText.value = p.getBoolean("diag_text", true)
         callRoute.value = p.getString("call_route", "auto") ?: "auto"
         routePanel.value = p.getBoolean("route_panel", true)
@@ -55,6 +58,21 @@ object Prefs {
     /** chat background: true = the patterned wallpaper (default), false = plain */
     val wallpaper = MutableStateFlow(true)
     fun setWallpaper(v: Boolean) { p.edit().putBoolean("wallpaper", v).apply(); wallpaper.value = v }
+    // ---- 1.30 ----
+    const val WALL_DOODLE = 0 // the Sepan doodles on green-blue (default); 1..5 = the other presets in Look.walls
+    const val WALL_PHOTO = 6
+    const val WALL_PLAIN = 7
+    /** the chat background: a preset, the user's own photo, or plain */
+    val wallStyle = MutableStateFlow(WALL_DOODLE)
+    fun setWallStyle(v: Int) {
+        p.edit().putInt("wall_style", v).putBoolean("wallpaper", v != WALL_PLAIN).apply()
+        wallStyle.value = v; wallpaper.value = v != WALL_PLAIN
+    }
+    /** bumps when the user's own wallpaper photo is replaced, so the chat screen reloads it */
+    val wallPhotoVer = MutableStateFlow(0)
+    /** pure black instead of dark blue-grey in dark mode (saves battery on OLED screens); off by default */
+    val black = MutableStateFlow(false)
+    fun setBlack(v: Boolean) { p.edit().putBoolean("black", v).apply(); black.value = v }
     /** the admins' ping / route text over the call (1.7 diagnostics) is shown */
     val diagText = MutableStateFlow(true)
     fun setDiagText(v: Boolean) { p.edit().putBoolean("diag_text", v).apply(); diagText.value = v }

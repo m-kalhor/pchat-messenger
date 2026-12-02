@@ -1,5 +1,7 @@
 package com.pchat.app
 
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
@@ -655,7 +657,7 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                                 // 1.28: messages in a run sit close together, a new sender starts with a little gap
                                 val older = rowsList.getOrNull(i + 1)
                                 val first = !(older is Msg && older.mine == it.mine && older.sender == it.sender && older.type != "call" && it.type != "call")
-                                Box(Modifier.animateItem()) { Bubble(first = first,
+                                Box(Modifier.animateItem().flyIn(it)) { Bubble(first = first,
                                     m = it, group = isGroup && !chan, tail = tail,
                                     views = if (chan) Engine.viewsOf(it, chanViews) else -1,
                                     signer = if (chan && group?.sign == true && it.type != "call") Engine.nameOf(it.sender) else null, progress = progress[it.id], failure = failures[it.id],
@@ -793,6 +795,7 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                   // 1.13: send / voice button on the right (the start side in RTL), under a right thumb
                   val micMode = rec != null || (text.isBlank() && editing == null && reqState != "out")
                   val btnColor by animateColorAsState(if (rec != null) Color(0xFFE53935) else MaterialTheme.colorScheme.primary, label = "sendBg")
+                  val sendSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                   if (rec != null && recLocked) {
                     Box(
                         Modifier.size(50.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
@@ -833,8 +836,9 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                     }
                   } else
                     Box(
-                        Modifier.size(50.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(btnColor)
-                            .combinedClickable(enabled = text.isNotBlank(), onLongClick = {
+                        // 1.30: the send key springs under the finger
+                        Modifier.size(50.dp).springPress(sendSrc, 0.86f).shadow(3.dp, CircleShape).clip(CircleShape).background(btnColor)
+                            .combinedClickable(interactionSource = sendSrc, indication = androidx.compose.material3.ripple(), enabled = text.isNotBlank(), onLongClick = {
                                 // 1.29: hold the send key for «ارسال بی‌صدا» / «ارسال زمان‌دار»
                                 if (editing == null && reqState != "out" && (!saved || feats.sched)) { Ui.press(haptic); sendMenu = true }
                             }) {
@@ -1048,6 +1052,8 @@ fun Bubble(
     // 1.10.1: time and the "sent" tick are grey; delivered ✓ and seen ✓✓ are blue
     val sub = if (m.mine && !dark) Color(0xFF8A969F) else fg.copy(alpha = 0.55f)
     var menu by remember { mutableStateOf(false) }
+    var touchAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var bubbleH by remember { mutableStateOf(0) }
     var playVideo by remember { mutableStateOf<String?>(null) }
     playVideo?.let { p -> VideoPlayerDialog(p, m.fileName, MediaSave.refOf(m, p)) { playVideo = null } }
     val textSize by Prefs.textSize.collectAsState()
@@ -1112,7 +1118,11 @@ fun Bubble(
                 color = if (bigEmoji) Color.Transparent else bg,
                 shape = if (bigEmoji) RoundedCornerShape(14.dp) else BubbleShape(m.mine, tail),
                 shadowElevation = if (bigEmoji) 0.dp else 1.dp,
-                modifier = Modifier.widthIn(max = 300.dp).combinedClickable(
+                // 1.30: the long-press menu opens where the finger is
+                modifier = Modifier.widthIn(max = 300.dp)
+                    .onSizeChanged { bubbleH = it.height }
+                    .pointerInput(Unit) { awaitEachGesture { touchAt = awaitFirstDown(requireUnconsumed = false).position } }
+                    .combinedClickable(
                     onClick = { if (selecting) onSelect() },
                     onLongClick = { if (selecting) onSelect() else { Ui.press(haptic); menu = true } }
                 )
@@ -1226,10 +1236,11 @@ fun Bubble(
                 }
             }
             // 1.27: a call line can be selected and deleted (it lives only on this device)
-            if (m.type == "call") DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            val menuAt = with(LocalDensity.current) { DpOffset(touchAt.x.toDp(), (touchAt.y - bubbleH).toDp()) }
+            if (m.type == "call") DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, offset = menuAt) {
                 DropdownMenuItem(text = { Text("انتخاب") }, onClick = { menu = false; onSelect() })
                 DropdownMenuItem(text = { Text("حذف") }, onClick = { menu = false; onDelete() })
-            } else DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            } else DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, offset = menuAt) {
                 if (reactable) {
                     val myR = m.reactions[Engine.me]
                     Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {

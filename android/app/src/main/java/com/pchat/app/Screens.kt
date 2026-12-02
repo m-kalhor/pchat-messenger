@@ -83,7 +83,40 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.MediumTopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.navigationBarsPadding
 import kotlinx.coroutines.delay
+import androidx.compose.ui.layout.positionInParent
 import kotlinx.coroutines.launch
 import android.widget.Toast
 import android.Manifest
@@ -110,7 +143,11 @@ fun Avatar(name: String, online: Boolean, size: Int = 48) {
     }
     Box(Modifier.size(size.dp)) {
         Box(
-            Modifier.size(size.dp).clip(CircleShape).background(if (group) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f).compositeOver(Color.White) else U.colorFor(name)),
+            // 1.30: a soft two-tone gradient instead of one flat colour
+            Modifier.size(size.dp).clip(CircleShape).background(
+                (if (group) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f).compositeOver(Color.White) else U.colorFor(name)).let { c ->
+                    Brush.linearGradient(listOf(c.copy(alpha = 0.78f).compositeOver(Color.White), c, c.copy(alpha = 0.82f).compositeOver(Color.Black)))
+                }),
             contentAlignment = Alignment.Center
         ) {
             val b = bmp
@@ -437,13 +474,30 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
     val haptic = LocalHapticFeedback.current
     val unreadChats = remember(active, chatTick) { active.count { it.unread > 0 && !Prefs.isMuted(it.convo) } }
     val listState = rememberLazyListState()
+    // 1.30: «به بایگانی رفت · برگرداندن» after a swipe; the cards' entrance on the app's first open; the big title that folds away
+    val snack = remember { SnackbarHostState() }
+    val intro = remember { !Polish.introPlayed }
+    LaunchedEffect(Unit) { delay(900); Polish.introPlayed = true }
+    val bar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val still = remember { Ui.reduceMotion(ctx) }
+    // 1.30: switching tabs slides the list in from the side of the new tab
+    val tabShift = remember { Animatable(0f) }
+    val tabFade = remember { Animatable(1f) }
+    val listSlide = with(LocalDensity.current) { 56.dp.toPx() }
 
     SystemBars.HeaderShown()
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
+        modifier = Modifier.nestedScroll(bar.nestedScrollConnection),
+        containerColor = Polish.ground(),
+        snackbarHost = { SnackbarHost(snack) },
         topBar = {
-          Column {
-            TopAppBar(
-                colors = Look.barColors(),
+          Column(Modifier.graphicsLayer {
+              // a soft shadow under the bar once the list has scrolled under it
+              shadowElevation = if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) 6.dp.toPx() else 0f
+          }) {
+            MediumTopAppBar(
+                colors = Look.barColors(), scrollBehavior = bar,
                 navigationIcon = {
                     if (showArchive) IconButton(onClick = { showArchive = false }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "بازگشت")
@@ -472,26 +526,38 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
             // 1.29: «همه / خصوصی / گروه‌ها / کانال‌ها / نخوانده» and my own folders
             if (tab == 0 && !showArchive && !hideTabs) ChatTabsRow(chatTabs, curTab, active, chatTick, onPick = {
                 if (it.key == tabKey) scope.launch { listState.animateScrollToItem(0) }
+                else if (!still) {
+                    val from = chatTabs.indexOfFirst { t -> t.key == tabKey }
+                    val to = chatTabs.indexOf(it)
+                    // RTL: a tab further along the strip is further left, so its list comes in from the left
+                    val dir = if (to > from) -1f else 1f
+                    scope.launch { tabShift.snapTo(dir * listSlide); tabFade.snapTo(0f); launch { tabFade.animateTo(1f, tween(200)) }; tabShift.animateTo(0f, tween(260, easing = FastOutSlowInEasing)) }
+                }
                 tabKey = it.key
             }, onEdit = { foldersDlg = true })
           }
         },
         floatingActionButton = {
-            if (tab == 0) FloatingActionButton(
-                onClick = { Ui.tick(haptic); newSheet = true },
-                containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White, shape = RoundedCornerShape(18.dp)
-            ) { Icon(SIcons.edit, contentDescription = "گفتگوی تازه") }
+            val fabSrc = remember { MutableInteractionSource() }
+            // 1.30: the button springs when pressed and then grows into the «new chat» sheet
+            if (tab == 0) AnimatedVisibility(!newSheet, enter = scaleIn(tween(180)) + fadeIn(tween(120)), exit = scaleOut(tween(160), targetScale = 0.6f) + fadeOut(tween(120))) {
+                FloatingActionButton(
+                    onClick = { Ui.tick(haptic); newSheet = true }, interactionSource = fabSrc, modifier = Modifier.springPress(fabSrc, 0.88f),
+                    containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White, shape = RoundedCornerShape(18.dp)
+                ) { Icon(SIcons.edit, contentDescription = "گفتگوی تازه") }
+            }
         },
         bottomBar = {
             // 1.28: chats / calls / settings under the thumb (were tabs at the top and a menu item)
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, modifier = Modifier.drawBehind {
-                drawLine(Color.Gray.copy(alpha = 0.18f), Offset(0f, 0f), Offset(size.width, 0f), 1f)
-            }) {
+            // 1.30: rounded top with a soft shadow over the cards; the chosen icon hops
+            val navShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, modifier = Modifier
+                .graphicsLayer { shadowElevation = 10.dp.toPx(); shape = navShape; clip = true; spotShadowColor = Color(0xFF1E3C64).copy(alpha = 0.25f) }) {
                 NavigationBarItem(selected = tab == 0, onClick = { if (tab == 0) scope.launch { listState.animateScrollToItem(0) }; tab = 0 }, label = { Text("گفتگوها") }, icon = {
-                    BadgedBox(badge = { if (unreadChats > 0) Badge { Text(U.fa(unreadChats)) } }) { Icon(SIcons.chat, null) }
+                    BadgedBox(badge = { if (unreadChats > 0) Badge { Text(U.fa(unreadChats)) } }) { Icon(SIcons.chat, null, Modifier.hopWhen(tab == 0)) }
                 })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, label = { Text("تماس‌ها") }, icon = {
-                    BadgedBox(badge = { if (grooms.isNotEmpty()) Badge(containerColor = Color(0xFF43A047)) }) { Icon(SIcons.call, null) }
+                    BadgedBox(badge = { if (grooms.isNotEmpty()) Badge(containerColor = Color(0xFF43A047)) }) { Icon(SIcons.call, null, Modifier.hopWhen(tab == 1)) }
                 })
                 NavigationBarItem(selected = false, onClick = { onSettings() }, label = { Text("تنظیمات") }, icon = { Icon(SIcons.gear, null) })
             }
@@ -501,13 +567,16 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
         if (tab == 1) CallsTab(onOpen)
         // 1.28: grey placeholder rows on a fresh sign-in until the list arrives; a friendly empty screen when there is nothing yet
         else if (allRows.isEmpty() && !connected) SkeletonRows()
-        else LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        else LazyColumn(Modifier.fillMaxSize().graphicsLayer { translationX = tabShift.value; alpha = tabFade.value }, state = listState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(top = 6.dp)) {
             // 1.29: the archive as one row at the top of «همه»
             if (!showArchive && (hideTabs || curTab == ChatTab.All) && archRows.isNotEmpty()) item(key = "archive") {
                 val unreadArch = archRows.count { it.unread > 0 }
-                Column {
-                    Row(Modifier.fillMaxWidth().clickable { showArchive = true }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(54.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                val aSrc = remember { MutableInteractionSource() }
+                Column(Modifier.animateItem()) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().raisedCard(aSrc).clickable(interactionSource = aSrc, indication = ripple()) { showArchive = true }
+                        .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(52.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
                             Icon(SIcons.archive, null, tint = Color.White, modifier = Modifier.size(26.dp))
                         }
                         Spacer(Modifier.width(12.dp))
@@ -522,13 +591,14 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                             contentAlignment = Alignment.Center
                         ) { Text(U.fa(unreadArch), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
-                    HorizontalDivider(Modifier.padding(start = 80.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
                 }
             }
             if (incoming.isNotEmpty() && !showArchive) item(key = "requests") {
+                val rqSrc = remember { MutableInteractionSource() }
                 Row(
-                    Modifier.fillMaxWidth().clickable { showRequests = true }.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().raisedCard(rqSrc, tinted = true)
+                        .clickable(interactionSource = rqSrc, indication = ripple()) { showRequests = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(SIcons.inbox, null, tint = MaterialTheme.colorScheme.primary)
@@ -543,14 +613,14 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                     modifier = Modifier.fillMaxWidth().padding(32.dp))
             }
             if (allRows.isEmpty()) item(key = "empty") {
-                EmptyState(
-                    SIcons.chat, "هنوز گفتگویی ندارید",
-                    "مخاطبان گوشی‌تان که ${BuildConfig.APP_NAME} دارند پایین همین صفحه می‌آیند. یا با دکمهٔ ✏ به کسی پیام بدهید.",
+                EmptyState(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).clip(Polish.cardShape).background(Polish.cardBrush()),
+                    icon = SIcons.chat, title = "هنوز گفتگویی ندارید",
+                    text = "مخاطبان گوشی‌تان که ${BuildConfig.APP_NAME} دارند پایین همین صفحه می‌آیند. یا با دکمهٔ ✏ به کسی پیام بدهید.",
                     action = "گفتگوی تازه", onAction = { newSheet = true }
                 )
             }
-            items(rows, key = { it.convo }) { r ->
-              Column(Modifier.animateItem()) {
+            itemsIndexed(rows, key = { _, r -> r.convo }) { idx, r ->
+              Box(Modifier.animateItem().riseIn(idx, intro)) {
                 val online = users.firstOrNull { it.username == r.convo }?.online ?: false
                 val isPinned = r.convo in pinned
                 val draft = remember(chatTick, r.convo) { Prefs.draft(r.convo) }
@@ -559,15 +629,61 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                 val typingNow = if (group) typers.isNotEmpty() else now - (typing[r.convo] ?: 0L) < 4500
                 val mutedRow = remember(chatTick, r.convo) { Prefs.isMuted(r.convo) }
                 val dim = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                Box {
+                val src = remember { MutableInteractionSource() }
+                // 1.30: where the finger went down (the long-press menu opens there) and where the card is (the chat grows out of it)
+                val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+                var touch by remember { mutableStateOf(Offset.Zero) }
+                val inArch = r.convo in archived
+                // 1.30: swipe the card: to the left = archive (or back out of the archive), to the right = pin
+                val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+                    when (v) {
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            Ui.tick(haptic)
+                            ChatList.setArchived(r.convo, !inArch)
+                            scope.launch {
+                                val res = snack.showSnackbar(if (inArch) "از بایگانی بیرون آمد" else "به بایگانی رفت", actionLabel = "برگرداندن", duration = SnackbarDuration.Short)
+                                if (res == SnackbarResult.ActionPerformed) ChatList.setArchived(r.convo, inArch)
+                            }
+                        }
+                        SwipeToDismissBoxValue.EndToStart -> {
+                            Ui.tick(haptic)
+                            if (!Prefs.togglePinned(r.convo)) Toast.makeText(ctx, "حداکثر ${Prefs.MAX_PINNED} گفتگو را می‌شود سنجاق کرد", Toast.LENGTH_SHORT).show()
+                        }
+                        else -> {}
+                    }
+                    false // the card always slides back; the action already happened
+                }, positionalThreshold = { it * 0.32f })
+                SwipeToDismissBox(
+                    state = swipe,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    backgroundContent = {
+                        val dir = swipe.dismissDirection
+                        val arch = dir == SwipeToDismissBoxValue.StartToEnd
+                        val bg = if (arch) Color(0xFF6B7A8C) else MaterialTheme.colorScheme.primary
+                        Box(
+                            Modifier.fillMaxSize().clip(Polish.cardShape).background(if (dir == SwipeToDismissBoxValue.Settled) Color.Transparent else bg).padding(horizontal = 22.dp),
+                            contentAlignment = if (arch) Alignment.CenterStart else Alignment.CenterEnd
+                        ) {
+                            if (dir != SwipeToDismissBoxValue.Settled) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(if (arch) (if (inArch) SIcons.unarchive else SIcons.archive) else SIcons.pin, null, tint = Color.White)
+                                Text(if (arch) (if (inArch) "بیرون از بایگانی" else "بایگانی") else (if (isPinned) "برداشتن سنجاق" else "سنجاق"), color = Color.White, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                ) {
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(if (isPinned) MaterialTheme.colorScheme.primary.copy(alpha = 0.045f) else Color.Transparent)
-                        .combinedClickable(onClick = { onOpen(r.convo) }, onLongClick = { Ui.press(haptic); rowMenu = r.convo })
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .onPlaced { coords[0] = it }
+                        .pointerInput(Unit) { awaitEachGesture { touch = awaitFirstDown(requireUnconsumed = false).position } }
+                        .raisedCard(src, tinted = isPinned)
+                        .combinedClickable(interactionSource = src, indication = ripple(), onClick = {
+                            coords[0]?.let { Ui.openFrom(it) }
+                            onOpen(r.convo)
+                        }, onLongClick = { Ui.press(haptic); rowMenu = r.convo })
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Avatar(r.convo, online, 54)
+                    Avatar(r.convo, online, 52)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -604,8 +720,10 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                                     Text(draft.replace('\n', ' '), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, color = dim)
                                 }
                                 else -> {
-                                    val prev = r.last?.let { (if (group && !it.mine && !Engine.isChan(it.convo)) Engine.nameOf(it.sender) + ": " else if (it.mine) "شما: " else "") + U.preview(it) } ?: "هنوز پیامی نیست"
-                                    Text(prev, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp, color = dim, modifier = Modifier.weight(1f))
+                                    // 1.30: a small icon instead of 🖼 🎤 📍 📎 at the start of the preview
+                                    val lm = r.last
+                                    val who = lm?.let { if (group && !it.mine && !Engine.isChan(it.convo)) Engine.nameOf(it.sender) + ": " else if (it.mine) "شما: " else "" } ?: ""
+                                    PreviewLine(who, lm, "هنوز پیامی نیست", dim, 14.sp, Modifier.weight(1f))
                                 }
                             }
                             if (r.mentions > 0) Box(
@@ -615,7 +733,7 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                             if (isPinned && r.unread == 0) Icon(SIcons.pin, null, tint = dim.copy(alpha = 0.5f), modifier = Modifier.padding(start = 6.dp).size(16.dp))
                             if (r.unread > 0) {
                                 Box(
-                                    Modifier.padding(start = 8.dp).height(22.dp).widthIn(min = 22.dp).clip(RoundedCornerShape(11.dp))
+                                    Modifier.padding(start = 8.dp).pulseOnIncrease(r.unread).height(22.dp).widthIn(min = 22.dp).clip(RoundedCornerShape(11.dp))
                                         .background(if (mutedRow) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f) else MaterialTheme.colorScheme.primary)
                                         .padding(horizontal = 6.dp),
                                     contentAlignment = Alignment.Center
@@ -626,13 +744,18 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                         }
                     }
                 }
-                DropdownMenu(expanded = rowMenu == r.convo, onDismissRequest = { rowMenu = null }) {
+                }
+                // 1.30: the menu opens where the finger is, and grows out of that point
+                val dens = LocalDensity.current
+                val cw = coords[0]?.size?.width ?: 0
+                val ch = coords[0]?.size?.height ?: 0
+                DropdownMenu(expanded = rowMenu == r.convo, onDismissRequest = { rowMenu = null },
+                    offset = with(dens) { DpOffset((cw - touch.x).coerceAtLeast(0f).toDp() + 10.dp, (touch.y - ch).toDp()) }) {
                     DropdownMenuItem(leadingIcon = { Icon(SIcons.pin, null) }, text = { Text(if (isPinned) "برداشتن سنجاق" else "سنجاق به بالای فهرست") }, onClick = {
                         rowMenu = null
                         if (!Prefs.togglePinned(r.convo)) Toast.makeText(ctx, "حداکثر ${Prefs.MAX_PINNED} گفتگو را می‌شود سنجاق کرد", Toast.LENGTH_SHORT).show()
                     })
                     // 1.29: archive and folders
-                    val inArch = r.convo in archived
                     DropdownMenuItem(leadingIcon = { Icon(if (inArch) SIcons.unarchive else SIcons.archive, null) }, text = { Text(if (inArch) "خارج کردن از بایگانی" else "بایگانی") }, onClick = {
                         rowMenu = null; ChatList.setArchived(r.convo, !inArch)
                     })
@@ -640,8 +763,6 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                     // 1.27
                     DropdownMenuItem(leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) }, text = { Text("حذف گفتگو", color = MaterialTheme.colorScheme.error) }, onClick = { rowMenu = null; clearFor = r.convo })
                 }
-                }
-                HorizontalDivider(Modifier.padding(start = 80.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
               }
             }
             // 1.17: «مخاطبان گوشی در سپن»: members in the phone's contacts who have no chat here yet
@@ -650,12 +771,14 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
             if (!showArchive && (extra.isNotEmpty() || !contactsGranted)) item(key = "phone_contacts_header") {
                 Text(
                     "مخاطبان گوشی در ${BuildConfig.APP_NAME}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)).padding(horizontal = 16.dp, vertical = 8.dp)
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp)
                 )
             }
             if (!contactsGranted && !showArchive) item(key = "phone_contacts_ask") {
+                val cpSrc = remember { MutableInteractionSource() }
                 Row(
-                    Modifier.fillMaxWidth().clickable { contactsPerm.launch(Manifest.permission.READ_CONTACTS) }.padding(horizontal = 16.dp, vertical = 12.dp),
+                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().raisedCard(cpSrc)
+                        .clickable(interactionSource = cpSrc, indication = ripple()) { contactsPerm.launch(Manifest.permission.READ_CONTACTS) }.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(SIcons.person, null, tint = MaterialTheme.colorScheme.primary)
@@ -665,12 +788,14 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                 }
             }
             items(if (showArchive) emptyList() else extra, key = { "pc:" + it.username }) { f ->
+                val pSrc = remember { MutableInteractionSource() }
                 Column {
                     Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !opening) { openMember(f.username) }.padding(horizontal = 14.dp, vertical = 9.dp),
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().raisedCard(pSrc)
+                            .clickable(enabled = !opening, interactionSource = pSrc, indication = ripple()) { openMember(f.username) }.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Avatar(f.username, users.firstOrNull { it.username == f.username }?.online ?: false, 54)
+                        Avatar(f.username, users.firstOrNull { it.username == f.username }?.online ?: false, 52)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(f.name ?: f.displayName ?: f.username, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -679,14 +804,22 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                         }
                         Text(if (f.connected) "گفتگو" else "پیام", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
-                    HorizontalDivider(Modifier.padding(start = 80.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
                 }
             }
             item(key = "fab_room") { Spacer(Modifier.height(84.dp)) }
         }
       }
     }
-    if (newSheet) ModalBottomSheet(onDismissRequest = { newSheet = false }) {
+    // 1.30: the ✏ button grows into the «new chat» sheet from its own corner (was a separate sheet sliding up)
+    androidx.activity.compose.BackHandler(enabled = newSheet) { newSheet = false }
+    AnimatedVisibility(newSheet, enter = fadeIn(tween(200)), exit = fadeOut(tween(180))) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { newSheet = false })
+    }
+    val sheetOrigin = TransformOrigin(0.1f, 0.92f) // where the round button sits (bottom left in RTL)
+    AnimatedVisibility(newSheet, modifier = Modifier.align(Alignment.BottomCenter),
+        enter = scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.12f, transformOrigin = sheetOrigin) + fadeIn(tween(140)),
+        exit = scaleOut(tween(220, easing = FastOutSlowInEasing), targetScale = 0.12f, transformOrigin = sheetOrigin) + fadeOut(tween(180, delayMillis = 40))) {
         @Composable fun SheetRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, sub: String?, onClick: () -> Unit) {
             Row(
                 Modifier.fillMaxWidth().clickable { newSheet = false; onClick() }.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -702,7 +835,10 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
                 }
             }
         }
-        Column(Modifier.padding(bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)).background(MaterialTheme.colorScheme.surface)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+            .navigationBarsPadding().padding(top = 10.dp, bottom = 16.dp)) {
+            Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)))
             Text("گفتگوی تازه", fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
             SheetRow(SIcons.person, "پیام به @نام‌کاربری", "یا افزودن مخاطب با نام کاربری") { addContact = true }
             if (ug.on) SheetRow(SIcons.group, "گروه تازه", if (ug.limit > 0) "${U.fa(ug.owned)} از ${U.fa(ug.limit)}" else null) { newGroup = true }
@@ -710,6 +846,7 @@ fun ChatListScreen(onOpen: (String) -> Unit, onSettings: () -> Unit, onLogout: (
             if (ug.on || ug.chanOn) SheetRow(SIcons.link, "پیوستن با لینک دعوت", null) { joinGroup = true }
         }
     }
+    } // Box
     if (askContacts) AlertDialog(
         onDismissRequest = { askContacts = false; Engine.contactsAsked = true },
         title = { Text("مخاطبان شما در ${BuildConfig.APP_NAME}") },
@@ -762,26 +899,52 @@ fun KeysDialog(contacts: List<String>, onClose: () -> Unit) {
     )
 }
 
-/** 1.29: the scrolling strip of chat tabs with each tab's unread count. Long press = edit folders. */
+/**
+ * 1.29: the scrolling strip of chat tabs with each tab's unread count. Long press = edit folders.
+ * 1.30: the blue pill behind the chosen tab slides over to the newly chosen one; tabs sit on the list's ground.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChatTabsRow(tabs: List<ChatTab>, cur: ChatTab, rows: List<ConvoSummary>, chatTick: Int, onPick: (ChatTab) -> Unit, onEdit: () -> Unit) {
+    val spots = remember { androidx.compose.runtime.mutableStateMapOf<String, Pair<Float, Float>>() }
+    val pillX = remember { Animatable(0f) }
+    val pillW = remember { Animatable(0f) }
+    val ready = remember { mutableStateOf(false) }
+    val target = spots[cur.key]
+    LaunchedEffect(target) {
+        val t = target ?: return@LaunchedEffect
+        if (!ready.value) { pillX.snapTo(t.first); pillW.snapTo(t.second); ready.value = true }
+        else {
+            launch { pillX.animateTo(t.first, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f)) }
+            pillW.animateTo(t.second, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 500f))
+        }
+    }
+    val pill = MaterialTheme.colorScheme.primary
+    val chip = if (Look.dark()) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f) else Color.White
+    val scroll = rememberScrollState()
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().background(Polish.ground()).horizontalScroll(scroll).padding(horizontal = 8.dp, vertical = 7.dp)
+            .drawBehind {
+                if (ready.value) drawRoundRect(pill, topLeft = Offset(pillX.value, 0f), size = androidx.compose.ui.geometry.Size(pillW.value, size.height),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height / 2))
+            },
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically
     ) {
         tabs.forEach { t ->
             val sel = t.key == cur.key
             val n = remember(rows, chatTick, t.key) { rows.count { ChatList.inTab(t, it) && it.unread > 0 && !Prefs.isMuted(it.convo) } }
+            val fg by androidx.compose.animation.animateColorAsState(if (sel) Color.White else MaterialTheme.colorScheme.onSurface, tween(200), label = "tabFg")
+            val src = remember { MutableInteractionSource() }
             Row(
-                Modifier.clip(RoundedCornerShape(16.dp))
-                    .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
-                    .combinedClickable(onClick = { onPick(t) }, onLongClick = onEdit)
+                Modifier.onPlaced { c -> spots[t.key] = c.positionInParent().x to c.size.width.toFloat() }
+                    .springPress(src, 0.94f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (sel && ready.value) Color.Transparent else if (sel) pill else chip)
+                    .combinedClickable(interactionSource = src, indication = ripple(), onClick = { onPick(t) }, onLongClick = onEdit)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(ChatList.tabName(t), fontSize = 14.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                    color = if (sel) Color.White else MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                Text(ChatList.tabName(t), fontSize = 14.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, color = fg, maxLines = 1)
                 if (n > 0 && t != ChatTab.Unread) {
                     Spacer(Modifier.width(5.dp))
                     Box(Modifier.clip(RoundedCornerShape(9.dp)).background(if (sel) Color.White.copy(alpha = 0.3f) else MaterialTheme.colorScheme.primary).padding(horizontal = 5.dp)) {

@@ -39,6 +39,7 @@
         android:roundIcon="${appIconRound}"
         android:label="${appLabel}"
         android:supportsRtl="true"
+        android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
