@@ -135,7 +135,9 @@ function avatar(convo, cls = '') {
   const el = h('div', { class: 'av ' + cls });
   // 1.29: «پیام‌های ذخیره‌شده»
   if (E.isSaved(convo)) { el.style.background = 'var(--accent)'; el.append(ic('bookmark', cls === 'xs' ? 14 : cls === 'sm' ? 20 : cls === 'lg' ? 48 : 24)); return el; }
-  el.style.background = colorFor(convo);
+  // 1.30: a soft two-tone gradient instead of one flat colour
+  const col = colorFor(convo);
+  el.style.background = 'linear-gradient(135deg, color-mix(in srgb, ' + col + ' 78%, #fff), ' + col + ' 50%, color-mix(in srgb, ' + col + ' 82%, #000))';
   const url = group ? E.groupAvatarUrl(convo) : E.avatarUrl(convo);
   if (url) el.append(h('img', { src: url, alt: '' }));
   else if (group) el.append(ic(E.isChan(convo) ? 'campaign' : 'group', cls === 'xs' ? 14 : cls === 'sm' ? 22 : cls === 'lg' ? 52 : 26));
@@ -159,12 +161,25 @@ function toast(text, onclick) {
   toastTimer = setTimeout(() => t.remove(), 3500);
 }
 
-function sheet(title, items, top) {
-  const v = h('div', { class: 'veil', onclick: (e) => { if (e.target === v) v.remove(); } },
-    h('div', { class: 'sheet' }, title ? h('div', { class: 'st' }, title) : null, top ? top(() => v.remove()) : null,
-      items.filter(Boolean).map((it) => h('button', { class: 'it' + (it.danger ? ' danger' : ''), onclick: () => { v.remove(); it.run(); } }, it.label)),
-      h('button', { class: 'it', onclick: () => v.remove() }, 'انصراف')));
+// 1.30: where the last finger / mouse went down, so a long-press menu can grow out of that point
+let lastPointer = null;
+addEventListener('pointerdown', (e) => { lastPointer = { x: e.clientX, y: e.clientY }; }, true);
+/**
+ * A bottom sheet of choices. 1.30: opts.from = 'pointer' grows it out of the finger (long-press menus),
+ * opts.from = 'fab' out of the round ✏ button.
+ */
+function sheet(title, items, top, opts = {}) {
+  const sh = h('div', { class: 'sheet' }, title ? h('div', { class: 'st' }, title) : null, top ? top(() => v.remove()) : null,
+    items.filter(Boolean).map((it) => h('button', { class: 'it' + (it.danger ? ' danger' : ''), onclick: () => { v.remove(); it.run(); } }, it.label)),
+    h('button', { class: 'it', onclick: () => v.remove() }, 'انصراف'));
+  const v = h('div', { class: 'veil', onclick: (e) => { if (e.target === v) v.remove(); } }, sh);
   document.body.append(v);
+  if (lessMotion()) return;
+  const r = sh.getBoundingClientRect();
+  const p = opts.from === 'pointer' && lastPointer ? lastPointer
+    : opts.from === 'fab' ? (() => { const f = document.querySelector('.fab'); if (!f) return null; const b = f.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })() : null;
+  if (p) sh.style.transformOrigin = Math.round(p.x - r.left) + 'px ' + Math.round(p.y - r.top) + 'px';
+  sh.classList.add(p ? 'grow' : 'rise');
 }
 function confirmBox(title, text, okLabel, danger = false) {
   return new Promise((resolve) => {
@@ -455,13 +470,65 @@ function applyLook() {
   const t = pref('theme', 'system');
   if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t;
   document.documentElement.style.setProperty('--fs', pref('fontSize', 16) + 'px');
-  document.documentElement.classList.toggle('plainbg', !pref('wallpaper', true));
+  // 1.30: pure black in dark mode (OLED), and the chat background presets / own photo
+  document.documentElement.classList.toggle('black', !!pref('black', false));
+  applyWall();
   // 1.28: accent colour (0 = Sepan blue)
   const a = pref('accent', 0);
   if (a) document.documentElement.dataset.accent = a; else document.documentElement.removeAttribute('data-accent');
   const meta = document.querySelector('meta[name=theme-color]');
   if (meta) meta.content = ACCENTS[a] ? ACCENTS[a][1] : ACCENTS[0][1];
 }
+/** 1.30: the chat background presets, the same six as in the Android app: [name, light colours, light ink, dark colours, dark ink] */
+const WALLS = [
+  ['سپن', ['#d6e5c6', '#bcd7cb', '#c3d6e3'], ['#3d6b4f', 0.16], ['#0e1621', '#10202a', '#0f1d1b'], ['#ffffff', 0.06]],
+  ['آسمان', ['#cfe3f7', '#e6f0fb', '#d3e0f5'], ['#2a5c99', 0.14], ['#0f1b2d', '#13233a', '#0e1a2b'], ['#8fb8ff', 0.07]],
+  ['هلو', ['#f9d9c8', '#f6e6d8', '#f3cfcf'], ['#8a4b3a', 0.14], ['#22161a', '#2a1b1f', '#1e1418'], ['#ffb8a0', 0.07]],
+  ['نعنا', ['#cfebdd', '#e3f3ea', '#c9e6e0'], ['#2f6b55', 0.15], ['#0e1e1a', '#11261f', '#0d1b19'], ['#8ff0c8', 0.06]],
+  ['یاسی', ['#e2d9f3', '#eee8f8', '#d8d3f0'], ['#5b4691', 0.14], ['#18142a', '#1e1834', '#151226'], ['#c8b8ff', 0.07]],
+  ['شنی', ['#efe6d2', '#f6f0e3', '#e8ddc6'], ['#7a6540', 0.14], ['#1c1a14', '#232018', '#191711'], ['#ffe6a8', 0.06]],
+];
+const WALL_PHOTO = 6, WALL_PLAIN = 7;
+const isDark = () => { const t = pref('theme', 'system'); return t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); };
+const wallStyle = () => pref('wallStyle', pref('wallpaper', true) ? 0 : WALL_PLAIN);
+let wallSvg = null;
+async function applyWall() {
+  const root = document.documentElement;
+  const st = wallStyle();
+  root.classList.toggle('plainbg', st === WALL_PLAIN);
+  const dark = isDark();
+  if (st === WALL_PHOTO) {
+    let d = null; try { d = localStorage.getItem('sepan_wallphoto'); } catch { }
+    if (d) { root.style.setProperty('--wall', (dark ? 'linear-gradient(rgba(0,0,0,.35), rgba(0,0,0,.35)), ' : '') + 'url("' + d + '") center / cover no-repeat'); return; }
+  }
+  if (st === 0 || st === WALL_PLAIN || st === WALL_PHOTO) { root.style.removeProperty('--wall'); return; }
+  const w = WALLS[st] || WALLS[0];
+  if (wallSvg == null) wallSvg = await fetch('wallpaper.svg').then((r) => (r.ok ? r.text() : '')).catch(() => '');
+  const c = dark ? w[3] : w[1], [ink, op] = dark ? w[4] : w[2];
+  const svg = wallSvg ? wallSvg.replace(/stroke="[^"]*" stroke-opacity="[^"]*"/, 'stroke="' + ink + '" stroke-opacity="' + op + '"') : '';
+  if (wallStyle() !== st) return; // changed again while the tile was loading
+  root.style.setProperty('--wall', (svg ? 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '") 0 0 / 240px repeat, ' : '') + 'linear-gradient(160deg, ' + c[0] + ', ' + c[1] + ' 55%, ' + c[2] + ')');
+}
+/** keeps a picked photo as the chat background: scaled to at most 1600 px, JPEG, in this browser only */
+function saveWallPhoto(file) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      let ok = false;
+      for (const q of [0.8, 0.65, 0.5]) { try { localStorage.setItem('sepan_wallphoto', c.toDataURL('image/jpeg', q)); ok = true; break; } catch { } }
+      resolve(ok);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(false); };
+    img.src = url;
+  });
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyWall());
 applyLook();
 if (window.visualViewport) {
   // iOS: keep the composer above the keyboard
@@ -493,10 +560,46 @@ const NAME_AT = /@([A-Za-z0-9_]{2,20})(?![A-Za-z0-9_])/g;
 // ---------------- routing ----------------
 let view = null;
 function go(hash) { if (location.hash !== hash) location.hash = hash; else route(); }
+/**
+ * 1.30: screen changes animate. Where the browser has view transitions, a chat grows out of the tapped card
+ * and shrinks back into it, other screens cross-fade; elsewhere the new screen fades and scales in.
+ * Only position, size and transparency move; nothing waits for the animation.
+ */
+let routed = false;
+let curHash = null;
 function route() {
+  const hashNow = decodeURIComponent(location.hash.slice(1) || '/');
+  const toChat = hashNow.startsWith('/c/');
+  const chatConvo = toChat ? hashNow.slice(3) : null;
+  const leaving = curHash && curHash.startsWith('/c/') && !toChat ? curHash.slice(3) : null;
+  const animate = routed && S.me && !S.keyStep && !lessMotion();
+  routed = true;
+  if (!animate) return routeNow();
+  const card = (c) => c && app.querySelector('.row.card[data-convo="' + CSS.escape(c) + '"]');
+  if (document.startViewTransition) {
+    const old = toChat ? card(openedFrom === chatConvo ? chatConvo : null) : null;
+    if (old) old.style.viewTransitionName = 'chatcard';
+    else if (view && view.el && leaving) view.el.style.viewTransitionName = 'chatcard';
+    try {
+      document.startViewTransition(() => {
+        routeNow();
+        if (toChat && old && view.el) view.el.style.viewTransitionName = 'chatcard';
+        else if (leaving) { const c = card(leaving); if (c) c.style.viewTransitionName = 'chatcard'; }
+      }).finished.finally(() => { document.querySelectorAll('[style*="view-transition-name"]').forEach((x) => { x.style.viewTransitionName = ''; }); });
+      return;
+    } catch { }
+  }
+  routeNow();
+  if (view && view.el) {
+    view.el.classList.add('vin');
+    setTimeout(() => view && view.el && view.el.classList.remove('vin'), 400);
+  }
+}
+function routeNow() {
   if (view && view.destroy) view.destroy();
   S.openConvo = null;
   const hash = decodeURIComponent(location.hash.slice(1) || '/');
+  curHash = hash;
   if (!S.me) view = LoginScreen();
   else if (S.keyStep) view = KeyScreen(S.keyStep);
   else if (hash === '/keypass') view = KeyScreen('change');
@@ -806,11 +909,69 @@ function KeyScreen(mode) {
 
 // ---------------- chat list ----------------
 let listTab = 'all'; // 1.29: the chat list's tab (kept while the page is open)
+let listIntro = true; // 1.30: the cards rise in one after another on the first open only
+let openedFrom = null; // 1.30: the chat whose card was tapped (the chat grows out of it, and shrinks back into it)
+/** 1.30: a small icon instead of the emoji at the start of a preview: [icon name or null, text] */
+function previewParts(m) {
+  if (m.type === 'image') return ['image', 'عکس'];
+  if (m.type === 'voice') return ['mic', 'پیام صوتی'];
+  if (m.type === 'location') return ['location', 'موقعیت مکانی'];
+  if (m.type === 'file') return [/^video\//.test(m.mime || '') ? 'video' : 'attach', m.name || 'فایل'];
+  if (m.type === 'call') return ['call', m.text];
+  return [null, E.preview(m)];
+}
+/**
+ * 1.30: swipe a chat card sideways: to the left = archive, to the right = pin. The card follows the finger,
+ * the action shows underneath, and it slides back after letting go. Returns the wrapper to put in the list.
+ */
+let swiping = null; // 1.30: while a card follows the finger the list doesn't redraw; the redraw waits for the release
+function swipeCard(row, s, onArchive, onPin) {
+  const under = h('div', { class: 'under' });
+  const wrap = h('div', { class: 'swipe' }, under, row);
+  let x0 = 0, y0 = 0, dx = 0, on = false, dead = false, id = null;
+  row.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse' && e.button) return; x0 = e.clientX; y0 = e.clientY; dx = 0; on = false; dead = false; id = e.pointerId; });
+  row.addEventListener('pointermove', (e) => {
+    if (id !== e.pointerId || dead) return;
+    const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!on) {
+      if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { dead = true; return; }
+      if (Math.abs(mx) < 12) return;
+      on = true; swiping = swiping || { redraw: null }; try { row.setPointerCapture(id); } catch { }
+      row.style.transition = 'none';
+    }
+    dx = mx;
+    const left = dx < 0;
+    wrap.dataset.dir = left ? 'arch' : 'pin';
+    fill(under, h('span', { class: 'ua' }, ic(left ? (E.isArchived(s.convo) ? 'unarchive' : 'archive') : 'pin', 24),
+      h('small', null, left ? (E.isArchived(s.convo) ? 'بیرون از بایگانی' : 'بایگانی') : (pinnedChats().includes(s.convo) ? 'برداشتن سنجاق' : 'سنجاق'))));
+    wrap.classList.toggle('armed', Math.abs(dx) > row.offsetWidth * 0.32);
+    row.style.transform = 'translateX(' + dx + 'px)';
+  });
+  const end = (e) => {
+    if (id !== e.pointerId) return;
+    id = null;
+    if (!on) return;
+    const go2 = Math.abs(dx) > row.offsetWidth * 0.32;
+    row.style.transition = ''; row.style.transform = '';
+    wrap.classList.remove('armed');
+    row.dataset.swiped = '1'; setTimeout(() => { delete row.dataset.swiped; }, 350);
+    const redraw = swiping && swiping.redraw;
+    swiping = null;
+    if (go2) { buzz(10); setTimeout(() => (dx < 0 ? onArchive() : onPin()), 180); }
+    else if (redraw) setTimeout(redraw, 200);
+  };
+  row.addEventListener('pointerup', end);
+  row.addEventListener('pointercancel', end);
+  return wrap;
+}
 function ListScreen(archive = false) {
   const conn = h('span', { class: 'conn' });
   const reqBadge = h('span', { class: 'badge hidden' });
-  const list = h('div', { class: 'scroll' });
+  const list = h('div', { class: 'scroll lground' });
   const tabsEl = h('div', { class: 'ctabs' });
+  const pill = h('span', { class: 'pill' }); // 1.30: slides to the chosen tab
+  const lastUnread = new Map(); // 1.30: the badge pulses when the count goes up
+  let tabSlide = 0;
   const connLine = h('div', { class: 'connline hidden' });
   const nav = bottomNav('chats');
   const menu = () => sheet(null, [
@@ -818,18 +979,23 @@ function ListScreen(archive = false) {
     { label: '🗂 پوشه‌های گفتگو', run: () => foldersBox() },
     { label: '🗄 بایگانی' + (S.chat.archived.length ? ' (' + faNum(S.chat.archived.length) + ')' : ''), run: () => go('#/archive') },
   ]);
-  const el = h('div', { class: 'scroll', style: { display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' } },
-    archive
-      ? h('div', { class: 'bar' }, h('button', { class: 'icon', title: 'بازگشت', onclick: () => go('#/') }, ic('back')), h('h1', null, 'بایگانی ', conn))
-      : h('div', { class: 'bar' },
-        h('h1', null, 'سپن ', conn),
+  // 1.30: a big «سپن» at the top of the list that folds into the bar as the list scrolls
+  const bar = archive
+    ? h('div', { class: 'bar' }, h('button', { class: 'icon', title: 'بازگشت', onclick: () => go('#/') }, ic('back')), h('h1', null, 'بایگانی ', conn))
+    : h('div', { class: 'bar big' },
+        h('h1', { class: 'ttl' }, 'سپن ', conn),
         h('button', { class: 'icon', title: 'درخواست‌های ارتباط', onclick: () => go('#/requests') }, ic('personAdd'), reqBadge),
-        h('button', { class: 'icon', title: 'بیشتر', onclick: menu }, ic('more'))),
-    connLine, archive ? null : tabsEl, list,
+        h('button', { class: 'icon', title: 'بیشتر', onclick: menu }, ic('more')));
+  const bigTitle = archive ? null : h('div', { class: 'bigttl' }, 'سپن');
+  list.addEventListener('scroll', () => { bar.classList.toggle('scrolled', list.scrollTop > 26); }, { passive: true });
+  const el = h('div', { class: 'scroll lscreen', style: { display: 'flex', flexDirection: 'column', overflow: 'hidden', position: 'relative' } },
+    bar,
+    connLine, list,
     // 1.28: round «گفتگوی تازه» button above the bottom bar
-    archive ? null : h('button', { class: 'fab', title: 'گفتگوی تازه', onclick: () => { buzz(); newMenu(); } }, ic('edit')),
+    archive ? null : h('button', { class: 'fab spring', title: 'گفتگوی تازه', onclick: () => { buzz(); newMenu(); } }, ic('edit')),
     nav.el);
   const render = batched(() => {
+    if (swiping) { swiping.redraw = render; return; }
     conn.textContent = connText();
     connLine.classList.toggle('hidden', !connText());
     nav.update();
@@ -849,13 +1015,28 @@ function ListScreen(archive = false) {
     if (S.chat.hideTabs) tab = tabs[0];
     tabsEl.classList.toggle('hidden', !!S.chat.hideTabs);
     if (!archive && !S.chat.hideTabs) {
-      fill(tabsEl, tabs.map((t) => {
+      fill(tabsEl, pill, tabs.map((t, ti) => {
         const cnt = t.key === 'unread' ? 0 : active.filter((s) => E.inTab(t, s) && s.unread > 0).length;
-        const b = h('button', { class: 'ctab' + (t.key === tab.key ? ' on' : ''), onclick: () => { if (wasLong()) return; listTab = t.key; render(); list.scrollTop = 0; } },
+        const b = h('button', { class: 'ctab spring' + (t.key === tab.key ? ' on' : ''), onclick: () => {
+          if (wasLong()) return;
+          if (t.key === listTab) { list.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+          // RTL: a tab further along the strip is further left, so its list slides in from the left
+          tabSlide = ti > tabs.findIndex((x) => x.key === listTab) ? -1 : 1;
+          listTab = t.key; render(); list.scrollTop = 0;
+        } },
           t.name, cnt ? h('span', { class: 'cn' }, faNum(cnt)) : null);
         const wasLong = onLongPress(b, () => { buzz(12); foldersBox(); });
         return b;
       }), h('button', { class: 'ctab edit', title: 'ویرایش پوشه‌ها', onclick: () => foldersBox() }, ic('edit', 16)));
+      requestAnimationFrame(() => {
+        const on = tabsEl.querySelector('.ctab.on');
+        if (!on) return;
+        const first = !pill.style.width;
+        if (first) pill.style.transition = 'none';
+        pill.style.left = on.offsetLeft + 'px'; pill.style.width = on.offsetWidth + 'px';
+        tabsEl.classList.add('haspill');
+        if (first) requestAnimationFrame(() => { pill.style.transition = ''; });
+      });
     }
     const shown = archive ? arch : active.filter((s) => E.inTab(tab, s));
     const rows = shown.map((s) => {
@@ -865,17 +1046,22 @@ function ListScreen(archive = false) {
       const last = s.last;
       const draft = draftOf(s.convo);
       const chan = group && E.isChan(s.convo);
-      let prev = last ? (chan ? '' : group && !last.mine && last.type !== 'call' ? E.nameOf(last.sender) + ': ' : last.mine && last.type !== 'call' && !E.isSaved(s.convo) ? 'شما: ' : '') + E.preview(last) : (chan ? 'کانال' : E.isSaved(s.convo) ? 'یادداشت‌ها و پیام‌های نگه‌داشته' : 'هنوز پیامی نیست');
+      const pp = last ? previewParts(last) : null;
+      let prev = last ? [(chan ? '' : group && !last.mine && last.type !== 'call' ? E.nameOf(last.sender) + ': ' : last.mine && last.type !== 'call' && !E.isSaved(s.convo) ? 'شما: ' : ''),
+        pp[0] ? ic(pp[0], 15, 'pvi') : null, pp[1]] : (chan ? 'کانال' : E.isSaved(s.convo) ? 'یادداشت‌ها و پیام‌های نگه‌داشته' : 'هنوز پیامی نیست');
       if (draft) prev = [h('span', { class: 'draft' }, 'پیش‌نویس: '), draft];
       if (typing) prev = group ? E.nameOf(gt[0]) + (gt.length > 1 ? ' و ' + faNum(gt.length - 1) + ' نفر دیگر' : '') + ' در حال نوشتن…' : 'در حال نوشتن…';
       const tick = last && !typing && !draft && !E.isSaved(s.convo) ? E.tickOf(last) : null;
-      const row = h('button', { class: 'row' },
+      const pinnedNow = pins.includes(s.convo);
+      const grew = s.unread > (lastUnread.get(s.convo) ?? s.unread);
+      lastUnread.set(s.convo, s.unread);
+      const row = h('button', { class: 'row card spring' + (pinnedNow ? ' pinned' : ''), 'data-convo': s.convo },
         avatarWithDot(s.convo),
         h('div', { class: 'mid' },
           h('div', { class: 'top' }, h('div', { class: 'name' }, chan ? ic('campaign', 16, 'nic') : null, E.titleOf(s.convo)), group && GC.roomOf(s.convo) ? h('span', { class: 'gcmark', title: 'تماس گروهی در جریان' }, ic('call', 16)) : null, tick ? tickEl(tick) : null, h('div', { class: 'time' }, last ? fmtListTime(last.ts) : '')),
           h('div', { class: 'sub' }, h('div', { class: 'prev' + (typing ? ' typing' : '') }, typing ? typingDots() : null, prev),
             s.mentions ? h('span', { class: 'count at', title: 'منشن' }, ic('at', 14)) : null,
-            s.unread ? h('span', { class: 'count' }, faNum(s.unread)) : pins.includes(s.convo) ? h('span', { class: 'pinmark' }, ic('pin', 16)) : null)));
+            s.unread ? h('span', { class: 'count' + (grew ? ' pulse' : '') }, faNum(s.unread)) : pinnedNow ? h('span', { class: 'pinmark' }, ic('pin', 16)) : null)));
       const wasLong = onLongPress(row, () => {
         buzz(12);
         const pinned = pinnedChats().includes(s.convo);
@@ -883,21 +1069,31 @@ function ListScreen(archive = false) {
         sheet(E.titleOf(s.convo), [{ label: pinned ? 'برداشتن سنجاق از بالای فهرست' : '📌 سنجاق به بالای فهرست', run: () => { togglePinChat(s.convo); render(); } },
           { label: inArch ? '📤 خارج کردن از بایگانی' : '🗄 بایگانی', run: () => E.setArchived(s.convo, !inArch) },
           { label: '🗂 افزودن به پوشه', run: () => folderPick(s.convo) },
-          { label: '🗑 حذف گفتگو', danger: true, run: () => clearChatDialog(s.convo) }]);
+          { label: '🗑 حذف گفتگو', danger: true, run: () => clearChatDialog(s.convo) }], null, { from: 'pointer' });
       });
-      row.addEventListener('click', () => { if (!wasLong()) go('#/c/' + encodeURIComponent(s.convo)); });
-      return row;
+      row.addEventListener('click', () => {
+        if (wasLong() || row.dataset.swiped) return;
+        openedFrom = s.convo;
+        go('#/c/' + encodeURIComponent(s.convo));
+      });
+      return swipeCard(row, s, () => {
+        const was = E.isArchived(s.convo);
+        E.setArchived(s.convo, !was);
+        toast((was ? 'از بایگانی بیرون آمد' : 'به بایگانی رفت') + ' · برگرداندن', () => E.setArchived(s.convo, was));
+      }, () => { togglePinChat(s.convo); render(); });
     });
-    const reqRow = n && !archive ? h('button', { class: 'row', onclick: () => go('#/requests') },
+    const reqRow = n && !archive ? h('button', { class: 'row card spring pinned', onclick: () => go('#/requests') },
       h('div', { class: 'av', style: { background: 'var(--accent)' } }, ic('inbox', 26)),
       h('div', { class: 'mid' }, h('div', { class: 'top' }, h('div', { class: 'name' }, 'درخواست‌های پیام')),
         h('div', { class: 'sub' }, h('div', { class: 'prev' }, S.requests.incoming.slice(0, 3).map((r) => r.display_name || '@' + r.username).join('، ')), h('span', { class: 'count' }, faNum(n))))) : null;
     const unreadArch = arch.filter((s) => s.unread > 0).length;
-    const archRow = !archive && arch.length && tab.key === 'all' ? h('button', { class: 'row', onclick: () => go('#/archive') },
+    const archRow = !archive && arch.length && tab.key === 'all' ? h('button', { class: 'row card spring', onclick: () => go('#/archive') },
       h('div', { class: 'av', style: { background: 'var(--muted, #8a97a6)' } }, ic('archive', 26)),
       h('div', { class: 'mid' }, h('div', { class: 'top' }, h('div', { class: 'name' }, 'بایگانی')),
         h('div', { class: 'sub' }, h('div', { class: 'prev' }, arch.slice(0, 4).map((x) => E.titleOf(x.convo)).join('، ')), unreadArch ? h('span', { class: 'count muted' }, faNum(unreadArch)) : null))) : null;
-    fill(list,
+    list.classList.toggle('intro', listIntro && !lessMotion());
+    rows.slice(0, 10).forEach((r, i) => { r.style.setProperty('--i', i); });
+    fill(list, bigTitle, archive ? null : tabsEl,
       isIOS && !standalone() && !archive ? h('div', { class: 'hint' }, 'برای اینکه سپن مثل یک برنامه باز شود: دکمهٔ اشتراک‌گذاری ', h('b', null, '⬆️'), ' و بعد ', h('b', null, '«افزودن به صفحهٔ اصلی»'), '.') : null,
       archRow, reqRow,
       rows.length ? rows : archive ? emptyState('archive', 'بایگانی خالی است', 'با نگه داشتن انگشت روی یک گفتگو آن را بایگانی کنید.')
@@ -905,8 +1101,13 @@ function ListScreen(archive = false) {
         : !S.lastId && S.conn !== 'online' ? skeleton()
         : emptyState('chat', 'هنوز گفتگویی ندارید', 'با یکی از مخاطبانتان گفتگو را شروع کنید؛ پیام‌ها سرتاسری رمزنگاری می‌شوند.', 'گفتگوی تازه', newMenu),
       h('div', { style: { height: '84px' } }));
+    if (tabSlide && !lessMotion()) {
+      list.animate([{ transform: 'translateX(' + (tabSlide * 48) + 'px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,.8,.2,1)' });
+    }
+    tabSlide = 0;
   });
   render();
+  if (listIntro) setTimeout(() => { listIntro = false; list.classList.remove('intro'); }, 900);
   E.refreshRequests().catch(() => { });
   return { el, update: render };
 }
@@ -1947,7 +2148,7 @@ function newMenu() {
     u && u.on && { label: '👥 گروه تازه' + (u.limit ? ' (' + faNum(u.owned) + ' از ' + faNum(u.limit) + ')' : ''), run: () => newGroupBox(false) },
     u && u.chan_on && { label: '📢 کانال تازه' + (u.limit ? ' (' + faNum(u.owned) + ' از ' + faNum(u.limit) + ')' : ''), run: () => newGroupBox(true) },
     u && (u.on || u.chan_on) && { label: '🔗 پیوستن با لینک دعوت', run: joinBox },
-  ]);
+  ], null, { from: 'fab' });
 }
 function groupEditBox(g, newChan) {
   const W = (g ? g.kind === 'chan' : newChan) ? 'کانال' : 'گروه';
@@ -2070,6 +2271,23 @@ function SettingsScreen() {
   const renderAccents = () => fill(accentRow, ACCENTS.map(([n, c], i) => h('button', { class: 'acc' + (pref('accent', 0) === i ? ' on' : ''), title: n, 'aria-label': n,
     onclick: () => { buzz(); setPref('accent', i); applyLook(); renderAccents(); } }, h('span', { style: { background: c } }, pref('accent', 0) === i ? ic('check', 20) : null))));
   renderAccents();
+  // 1.30: chat background: six presets, an own photo (kept in this browser), or plain
+  const wallRow = h('div', { class: 'walls' });
+  const wallIn = h('input', { type: 'file', accept: 'image/*', class: 'hidden', onchange: async () => {
+    const f = wallIn.files[0]; wallIn.value = '';
+    if (!f) return;
+    if (await saveWallPhoto(f)) { setPref('wallStyle', WALL_PHOTO); applyWall(); renderWalls(); } else toast('این عکس ذخیره نشد');
+  } });
+  const renderWalls = () => {
+    const st = wallStyle(), dark = isDark();
+    const th = (i, label, bg, extra) => h('button', { class: 'wth spring' + (st === i ? ' on' : ''), title: label, 'aria-label': label,
+      onclick: () => { buzz(); if (i === WALL_PHOTO) { wallIn.click(); return; } setPref('wallStyle', i); setPref('wallpaper', i !== WALL_PLAIN); applyWall(); renderWalls(); } },
+      h('span', { class: 'wp', style: { background: bg } }, st === i ? ic('check', 18) : extra || null), h('small', null, label));
+    fill(wallRow, WALLS.map((w, i) => th(i, w[0], 'linear-gradient(160deg, ' + (dark ? w[3] : w[1]).join(', ') + ')')),
+      th(WALL_PHOTO, 'عکس', 'color-mix(in srgb, var(--accent) 14%, transparent)', ic('image', 22)),
+      th(WALL_PLAIN, 'ساده', 'var(--chat)'), wallIn);
+  };
+  renderWalls();
   // privacy lives on the server (it decides what others get); both switches work both ways
   const privacy = (key, label, desc) => {
     const c = h('input', { type: 'checkbox', checked: !S.privacy[key], onchange: async () => {
@@ -2112,7 +2330,8 @@ function SettingsScreen() {
       card('ظاهر', 'palette', '#8E6CD8',
         setting('رنگ اصلی', null, null), accentRow,
         setting('پوسته', null, select('theme', 'system', [['system', 'مثل گوشی'], ['light', 'روشن'], ['dark', 'تیره']], applyLook)),
-        setting('پس‌زمینهٔ طرح‌دار گفتگو', 'اگر خاموش کنید، پس‌زمینه ساده می‌شود', (() => { const c = toggle('wallpaper', true); c.addEventListener('change', applyLook); return c; })()),
+        setting('سیاه کامل در حالت تیره', 'برای صفحه‌های OLED؛ باتری کمتری مصرف می‌شود', (() => { const c = toggle('black', false); c.addEventListener('change', applyLook); return c; })()),
+        setting('پس‌زمینهٔ گفتگو', null, null), wallRow,
         setting('اندازهٔ متن', null, select('fontSize', 16, [[14, 'کوچک'], [16, 'معمولی'], [18, 'بزرگ'], [20, 'خیلی بزرگ']], applyLook))),
       card('استیکر', 'smile', '#F5A623',
         setting('استیکرهای من', 'ساختن پک، افزودن عکس یا فایل zip، مرتب‌کردن', h('button', { class: 'btn sm flat', onclick: () => go('#/stickers') }, 'باز کردن'))),
@@ -2583,9 +2802,11 @@ function callBtn(label, cls, fn, t) {
   return h('div', { class: 'cbw' }, b, h('span', null, t));
 }
 /** 1.28: bottom bar: chats (with the unread count), calls, settings */
+let navHop = null; // 1.30: the bottom-bar item just tapped hops once on the new screen
 function bottomNav(cur) {
   const badge = h('span', { class: 'badge hidden' });
-  const item = (key, icon, label, hash, extra) => h('button', { class: 'bi' + (cur === key ? ' on' : ''), onclick: () => { if (cur !== key) { buzz(); go(hash); } } },
+  const hop = navHop === cur; navHop = null;
+  const item = (key, icon, label, hash, extra) => h('button', { class: 'bi' + (cur === key ? ' on' : '') + (cur === key && hop ? ' hop' : ''), onclick: () => { if (cur !== key) { buzz(); navHop = key; go(hash); } } },
     h('span', { class: 'bic' }, ic(icon, 24), extra), h('span', { class: 'bl' }, label));
   const el = h('nav', { class: 'bnav' }, item('chats', 'chat', 'گفتگوها', '#/', badge), item('calls', 'call', 'تماس‌ها', '#/calls'), item('settings', 'gear', 'تنظیمات', '#/settings'));
   const update = () => {

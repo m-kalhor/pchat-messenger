@@ -535,3 +535,119 @@ html[dir="rtl"] .ic.flip { transform: scaleX(-1); }
 .dialog .it.qk { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; padding: 9px 4px; text-align: start; color: var(--fg); }
 .dialog .it.qk .ic { color: var(--accent); }
 .dialog select, .dialog input[type="time"] { width: 100%; margin: 4px 0; padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+
+/* ---------------- 1.30: raised round chat cards, motion, black mode, wallpapers ---------------- */
+:root {
+  --ground: #eef2f7; --card-top: #ffffff; --card-bot: #f8fafd;
+  --card-shadow: inset 0 1px 0 #fff, 0 0 0 1px rgba(30, 60, 100, .05), 0 2px 3px rgba(30, 60, 100, .06), 0 6px 14px -6px rgba(30, 60, 100, .16);
+  --card-press: 0 0 0 1px rgba(30, 60, 100, .06), 0 1px 2px rgba(30, 60, 100, .08);
+  --spring: cubic-bezier(.3, 1.6, .5, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #0e1621; --card-top: #1f2c39; --card-bot: #1a2632;
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(0, 0, 0, .25), 0 6px 14px -6px rgba(0, 0, 0, .6);
+    --card-press: 0 0 0 1px rgba(0, 0, 0, .3);
+  }
+  :root.black:not([data-theme="light"]) {
+    --bg: #0b0b0b; --bg2: #000; --chat: #000; --line: #1c1c1c; --theirs: #161616; --head: #0a0a0a; --ground: #000; --card-top: #161616; --card-bot: #101010;
+    --wall: url(wallpaper-dark.svg) 0 0 / 240px repeat, #000;
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #0e1621; --card-top: #1f2c39; --card-bot: #1a2632;
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 0 0 1px rgba(0, 0, 0, .25), 0 6px 14px -6px rgba(0, 0, 0, .6);
+  --card-press: 0 0 0 1px rgba(0, 0, 0, .3);
+}
+:root[data-theme="dark"].black {
+  --bg: #0b0b0b; --bg2: #000; --chat: #000; --line: #1c1c1c; --theirs: #161616; --head: #0a0a0a; --ground: #000; --card-top: #161616; --card-bot: #101010;
+  --wall: url(wallpaper-dark.svg) 0 0 / 240px repeat, #000;
+}
+
+/* the chat list on its soft ground, each chat in a raised card */
+.lscreen .lground { background: var(--ground); }
+.lscreen .bnav { border-top: 0; border-radius: 22px 22px 0 0; box-shadow: 0 -4px 16px rgba(30, 60, 100, .08); position: relative; z-index: 1; }
+.swipe { position: relative; margin: 4px 10px; border-radius: 18px; }
+.swipe > .under { position: absolute; inset: 0; border-radius: 18px; display: flex; align-items: center; padding: 0 22px; color: #fff; opacity: 0; transition: opacity .12s; }
+.swipe[data-dir] > .under { opacity: 1; }
+.swipe[data-dir="arch"] > .under { background: #6b7a8c; justify-content: flex-start; }
+.swipe[data-dir="pin"] > .under { background: var(--accent); justify-content: flex-end; }
+.swipe.armed > .under .ua { transform: scale(1.15); }
+.under .ua { display: flex; flex-direction: column; align-items: center; gap: 2px; transition: transform .15s var(--spring); }
+.under small { font-size: 11px; }
+.row.card { width: 100%; border-radius: 18px; padding: 10px 12px; min-height: 0; background: linear-gradient(180deg, var(--card-top), var(--card-bot)); box-shadow: var(--card-shadow); position: relative; touch-action: pan-y; }
+.swipe > .row.card { margin: 0; }
+.lground > .row.card { margin: 4px 10px; width: calc(100% - 20px); }
+.row.card.pinned { background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, var(--card-top)), color-mix(in srgb, var(--accent) 9%, var(--card-bot))); }
+.row.card .mid { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+.row.card:active { background: linear-gradient(180deg, var(--card-bot), var(--card-bot)); box-shadow: var(--card-press); }
+.row.card .dot { border-color: var(--card-top); }
+.row .prev .pvi { vertical-align: -2px; margin-left: 3px; opacity: .85; }
+.lground .estate, .lground .skel .srow { margin: 4px 10px; border-radius: 18px; background: linear-gradient(180deg, var(--card-top), var(--card-bot)); box-shadow: var(--card-shadow); }
+.lground .skel { padding-top: 2px; }
+.lground .hint { margin: 4px 10px; }
+
+/* springy presses: sink while held, bounce back on release */
+.spring, .btn, .icon, .send, .mic { transition: transform .32s var(--spring), box-shadow .15s, background-color .15s; }
+.spring:active, .btn:active, .icon:active { transform: scale(.94); transition-duration: .08s; }
+.row.card.spring:active { transform: scale(.97); }
+.fab.spring:active { transform: scale(.88); }
+
+/* the cards rise in one after another on the first open */
+.intro > .swipe, .intro > .row.card { animation: rise .34s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 10) * 35ms); }
+@keyframes rise { from { opacity: 0; transform: translateY(22px); } }
+/* the unread badge pulses when a new message lands */
+.count.pulse { animation: bump .36s ease-out; }
+@keyframes bump { 35% { transform: scale(1.28); } 70% { transform: scale(.94); } }
+
+/* big «سپن» that folds into the bar */
+.bar.big .ttl { opacity: 0; transform: translateY(8px); transition: opacity .18s, transform .18s; }
+.bar.big.scrolled .ttl { opacity: 1; transform: none; }
+.bar.big { transition: box-shadow .2s; position: relative; z-index: 3; }
+.bar.big.scrolled { box-shadow: 0 2px 10px rgba(0, 0, 0, .18); }
+.bigttl { background: var(--head); color: var(--head-fg); font-size: 30px; font-weight: 800; line-height: 1.2; padding: 0 18px 14px; }
+
+/* folder tabs: sticky on the ground, a pill slides to the chosen one */
+.lground .ctabs { position: sticky; top: 0; z-index: 2; background: var(--ground); border-bottom: 0; padding: 8px 10px; }
+.ctabs .pill { position: absolute; top: 8px; bottom: 8px; left: 0; width: 0; border-radius: 16px; background: var(--accent); transition: left .28s cubic-bezier(.2, .8, .2, 1), width .28s cubic-bezier(.2, .8, .2, 1); pointer-events: none; }
+.ctabs:not(.haspill) .pill { display: none; }
+.lground .ctab { background: var(--card-top); box-shadow: 0 1px 3px rgba(30, 60, 100, .1); position: relative; z-index: 1; transition: color .2s, transform .32s var(--spring); }
+.lground .ctabs.haspill .ctab.on { background: transparent; box-shadow: none; }
+.lground .ctab.edit { box-shadow: none; background: transparent; }
+
+/* bottom bar: the chosen icon hops */
+.bnav .bi.hop .bic .ic { animation: hop .38s ease-out; }
+@keyframes hop { 35% { transform: translateY(-5px) scale(1.22); } 70% { transform: translateY(1px) scale(.96); } }
+
+/* sheets: rise from the bottom, or grow out of the finger / the ✏ button */
+.veil { animation: veilin .2s ease-out; }
+@keyframes veilin { from { background: rgba(0, 0, 0, 0); } }
+.sheet.rise { animation: sheetrise .26s cubic-bezier(.2, .8, .2, 1); }
+@keyframes sheetrise { from { transform: translateY(40%); opacity: 0; } }
+.sheet.grow { animation: sheetgrow .28s cubic-bezier(.2, .8, .2, 1); }
+@keyframes sheetgrow { from { transform: scale(.12); opacity: .2; } }
+
+/* a message I send glides up from the typing box */
+.m.me.in { animation: flyin .3s cubic-bezier(.2, .8, .2, 1); transform-origin: 100% 100%; }
+@keyframes flyin { from { opacity: .35; transform: translateY(64px) scale(.88); } }
+
+/* screen changes without view transitions: fade and grow in */
+.vin { animation: vin .26s cubic-bezier(.2, .8, .2, 1); }
+@keyframes vin { from { opacity: 0; transform: scale(.96); } }
+/* with view transitions: the chat grows out of its card */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .2s; }
+::view-transition-group(chatcard) { animation-duration: .3s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); overflow: hidden; border-radius: 18px; }
+::view-transition-old(chatcard), ::view-transition-new(chatcard) { height: 100%; width: 100%; object-fit: cover; object-position: top; }
+
+/* Settings › ظاهر › پس‌زمینهٔ گفتگو */
+.walls { display: flex; gap: 10px; overflow-x: auto; padding: 4px 16px 12px; scrollbar-width: none; }
+.walls::-webkit-scrollbar { display: none; }
+.wth { border: 0; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; flex: none; color: var(--fg2); }
+.wth .wp { width: 54px; height: 78px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: var(--accent); box-shadow: inset 0 0 0 1px var(--line); }
+.wth.on .wp { box-shadow: inset 0 0 0 2.5px var(--accent); }
+.wth small { font-size: 11px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .spring, .btn, .icon, .row.card, .ctabs .pill, .bar.big .ttl { transition: none !important; }
+  .intro > .swipe, .intro > .row.card, .count.pulse, .bnav .bi.hop .bic .ic, .sheet.rise, .sheet.grow, .m.me.in, .vin, .veil { animation: none !important; }
+}
