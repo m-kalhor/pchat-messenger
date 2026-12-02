@@ -1,6 +1,8 @@
 package com.pchat.app
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
@@ -119,7 +121,7 @@ fun SettingsScreen(onBack: () -> Unit, onLogout: () -> Unit) {
         }
     ) { pad ->
         // 1.28: the settings sit in round cards on a soft background, each section with its own coloured icon
-        Column(Modifier.padding(pad).fillMaxSize().background(if (Look.dark()) Color(0xFF0E1621) else Color(0xFFEEF2F6)).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        Column(Modifier.padding(pad).fillMaxSize().background(Polish.ground()).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // ---- profile header ----
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surface).padding(vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -231,8 +233,11 @@ fun SettingsScreen(onBack: () -> Unit, onLogout: () -> Unit) {
                     }
                 }
             }
-            val wall by Prefs.wallpaper.collectAsState()
-            SwitchRow("پس‌زمینهٔ طرح‌دار گفتگو", "اگر خاموش کنید، پس‌زمینه ساده می‌شود", wall) { Prefs.setWallpaper(it) }
+            // 1.30: pure black for OLED screens (only in dark mode)
+            val black by Prefs.black.collectAsState()
+            SwitchRow("سیاه کامل در حالت تیره", "برای صفحه‌های OLED؛ باتری کمتری مصرف می‌شود", black) { Prefs.setBlack(it) }
+            // 1.30: the chat background: six presets, a photo from the gallery, or plain
+            WallpaperPicker()
             val textSize by Prefs.textSize.collectAsState()
             Text("اندازهٔ متن پیام‌ها", fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp))
             Row(Modifier.padding(horizontal = 12.dp)) {
@@ -413,6 +418,50 @@ private fun PinField(value: String, label: String, onChange: (String) -> Unit) {
         label = { Text(label) }, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), modifier = Modifier.fillMaxWidth()
     )
+}
+
+/** 1.30: «پس‌زمینهٔ گفتگو»: small previews of the presets, the user's own photo, and plain */
+@Composable
+fun WallpaperPicker() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    val style by Prefs.wallStyle.collectAsState()
+    val dark = Look.dark()
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            val ok = withContext(Dispatchers.IO) { Look.saveWallPhoto(ctx, uri) }
+            if (ok) { Prefs.wallPhotoVer.value++; Prefs.setWallStyle(Prefs.WALL_PHOTO) }
+            else android.widget.Toast.makeText(ctx, "این عکس خوانده نشد", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    Text("پس‌زمینهٔ گفتگو", fontSize = 15.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp))
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        @Composable fun Thumb(sel: Boolean, label: String, onClick: () -> Unit, paint: Modifier, content: @Composable () -> Unit = {}) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier.size(width = 54.dp, height = 78.dp).clip(RoundedCornerShape(14.dp)).then(paint)
+                        .then(if (sel) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp)) else Modifier)
+                        .clickable(onClick = onClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    content()
+                    if (sel) Box(Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                        Icon(SIcons.check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+                Text(label, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            }
+        }
+        for ((i, w) in Look.walls.withIndex()) {
+            Thumb(style == i, w.name, { Prefs.setWallStyle(i) }, Modifier.background(Brush.linearGradient(if (dark) w.dark else w.light))) {
+                Icon(SIcons.chat, null, tint = if (dark) w.darkInk.copy(alpha = 0.5f) else w.lightInk.copy(alpha = 0.5f), modifier = Modifier.size(20.dp))
+            }
+        }
+        Thumb(style == Prefs.WALL_PHOTO, "عکس", { pickPhoto.launch("image/*") }, Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))) {
+            if (style != Prefs.WALL_PHOTO) Icon(SIcons.image, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+        }
+        Thumb(style == Prefs.WALL_PLAIN, "ساده", { Prefs.setWallStyle(Prefs.WALL_PLAIN) }, Modifier.background(if (dark) Color(0xFF0E1621) else Color(0xFFE6EBEE)))
+    }
 }
 
 /** 1.28: one settings section: a round card with a coloured icon and the section name on top */

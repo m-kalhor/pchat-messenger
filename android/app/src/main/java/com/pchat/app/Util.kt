@@ -78,6 +78,24 @@ object U {
         else -> m.text
     }
 
+    /** 1.30: the chat list shows a small icon instead of the emoji at the start of [preview] */
+    fun previewIcon(m: Msg): androidx.compose.ui.graphics.vector.ImageVector? = when (m.type) {
+        "image" -> SIcons.image
+        "file" -> if (m.mime?.startsWith("video/") == true) SIcons.video else SIcons.attach
+        "voice" -> SIcons.mic
+        "location" -> SIcons.location
+        else -> null
+    }
+
+    /** [preview] without its leading emoji (the icon from [previewIcon] stands in for it) */
+    fun previewPlain(m: Msg): String = when (m.type) {
+        "image" -> "عکس"
+        "file" -> m.fileName ?: "فایل"
+        "voice" -> "پیام صوتی" + if (m.dur > 0) " (" + dur(m.dur) + ")" else ""
+        "location" -> "موقعیت مکانی"
+        else -> m.text
+    }
+
     /** 0:07, 1:25, 12:03 */
     fun dur(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)

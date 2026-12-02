@@ -1,6 +1,15 @@
 package com.pchat.app
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -100,7 +109,13 @@ fun PChatTheme(content: @Composable () -> Unit) {
     // 1.28: one main colour everywhere (bars, buttons, badges, links), chosen in Settings; Sepan blue by default
     val acc by Prefs.accent.collectAsState()
     val a = Look.accent(acc)
-    val scheme = if (dark) {
+    // 1.30: the OLED option turns the dark blue-greys into black
+    val black by Prefs.black.collectAsState()
+    val scheme = if (dark && black) {
+        darkColorScheme(primary = a.dark, onPrimary = Color.Black, background = Color.Black, surface = Color(0xFF0B0B0B), surfaceVariant = Color.Black,
+            surfaceContainer = Color(0xFF111111), surfaceContainerHigh = Color(0xFF161616), surfaceContainerLow = Color(0xFF0B0B0B),
+            primaryContainer = a.dark.copy(alpha = 0.22f), onPrimaryContainer = Color.White, secondaryContainer = a.dark.copy(alpha = 0.22f), onSecondaryContainer = Color.White)
+    } else if (dark) {
         darkColorScheme(primary = a.dark, onPrimary = Color(0xFF0E1621), background = Color(0xFF0E1621), surface = Color(0xFF17212B), surfaceVariant = Color(0xFF0E1621),
             primaryContainer = a.dark.copy(alpha = 0.22f), onPrimaryContainer = Color.White, secondaryContainer = a.dark.copy(alpha = 0.22f), onSecondaryContainer = Color.White)
     } else {
@@ -167,7 +182,7 @@ fun App(deepLink: MutableState<String?>) {
     }
 
     LaunchedEffect(deepLink.value) {
-        deepLink.value?.let { convo = it; deepLink.value = null }
+        deepLink.value?.let { Ui.openOrigin = 0.5f; convo = it; deepLink.value = null }
     }
     LaunchedEffect(logged) {
         if (logged) {
@@ -185,8 +200,22 @@ fun App(deepLink: MutableState<String?>) {
             ctx.stopService(Intent(ctx, MessengerService::class.java))
         }
     }
-    BackHandler(enabled = convo != null && !inCall) { convo = null }
-    BackHandler(enabled = settings && convo == null && !inCall) { settings = false }
+    // 1.30: back from a chat or from Settings follows the finger (Android 14+ back gesture): the screen shrinks
+    // and the one underneath shows through; letting go finishes it, dragging back cancels it
+    val navTarget = convo?.let { "c:$it" } ?: if (settings) "settings" else "list"
+    val seek = remember { SeekableTransitionState(navTarget) }
+    val navScope = rememberCoroutineScope()
+    val backTarget = if (convo != null) (if (settings) "settings" else "list") else "list"
+    PredictiveBackHandler(enabled = (convo != null || settings) && !inCall) { progress ->
+        try {
+            progress.collect { e -> seek.seekTo(e.progress.coerceIn(0f, 1f) * 0.9f, backTarget) }
+            if (convo != null) convo = null else settings = false
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            navScope.launch { seek.animateTo(navTarget) }
+            throw e
+        }
+    }
+    LaunchedEffect(navTarget) { seek.animateTo(navTarget) }
 
     val ks = keyStep
     if (!logged) {
@@ -201,15 +230,21 @@ fun App(deepLink: MutableState<String?>) {
         KeyScreen(ks, onLogout = { Engine.logout() })
     } else {
         // 1.28: screens slide in from the left (RTL: forward) and back out to the right; off when the phone's animations are off
-        val target = convo?.let { "c:$it" } ?: if (settings) "settings" else "list"
+        // 1.30: a chat grows out of the card that was tapped and shrinks back into it
         val still = remember { Ui.reduceMotion(ctx) }
-        AnimatedContent(
-            targetState = target, label = "screens",
+        rememberTransition(seek, label = "screens").AnimatedContent(
             transitionSpec = {
                 val depth = { k: String -> if (k == "list") 0 else 1 }
                 val fwd = depth(targetState) > depth(initialState)
                 val back = depth(targetState) < depth(initialState)
+                val chatIn = targetState.startsWith("c:") && initialState == "list"
+                val chatOut = initialState.startsWith("c:") && targetState == "list"
+                val origin = TransformOrigin(0.5f, Ui.openOrigin)
                 if (still || (!fwd && !back)) fadeIn(tween(if (still) 0 else 150)) togetherWith fadeOut(tween(if (still) 0 else 150))
+                else if (chatIn) (scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = origin) + fadeIn(tween(180))) togetherWith
+                    (scaleOut(tween(300, easing = FastOutSlowInEasing), targetScale = 0.96f) + fadeOut(tween(260)))
+                else if (chatOut) (scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.96f) + fadeIn(tween(220))) togetherWith
+                    (scaleOut(tween(280, easing = FastOutSlowInEasing), targetScale = 0.86f, transformOrigin = origin) + fadeOut(tween(240)))
                 else if (fwd) (slideInHorizontally(tween(260)) { -it } + fadeIn(tween(200))) togetherWith (slideOutHorizontally(tween(260)) { it / 4 } + fadeOut(tween(260)))
                 else (slideInHorizontally(tween(260)) { -it / 4 } + fadeIn(tween(260))) togetherWith (slideOutHorizontally(tween(260)) { it } + fadeOut(tween(200)))
             }

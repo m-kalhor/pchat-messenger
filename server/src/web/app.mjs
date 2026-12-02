@@ -12,7 +12,7 @@ import './lan.mjs';
 import { COUNTRIES, flag, joinPhone } from './countries.mjs';
 import { ic } from './icons.mjs';
 
-const VERSION = '1.29.0';
+const VERSION = '1.30.0';
 const S = E.S;
 const app = document.getElementById('app');
 

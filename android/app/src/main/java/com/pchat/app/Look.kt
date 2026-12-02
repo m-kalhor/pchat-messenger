@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -82,14 +83,39 @@ object Look {
     @Composable
     fun dark(): Boolean = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
-    /** the top bar colour: the accent in light mode, the usual dark blue-grey in dark mode */
+    /** 1.30: dark mode in pure black (the OLED option) */
     @Composable
-    fun head(): Color = if (dark()) headDark else accent(Prefs.accent.collectAsState().value).light
+    fun black(): Boolean = dark() && Prefs.black.collectAsState().value
+
+    /** the top bar colour: the accent in light mode, the usual dark blue-grey in dark mode (near-black in the OLED mode) */
+    @Composable
+    fun head(): Color = if (black()) headBlack else if (dark()) headDark else accent(Prefs.accent.collectAsState().value).light
+    val headBlack = Color(0xFF0A0A0A)
+
+    /** 1.30: the chat background presets (name, light colours, light doodle ink, dark colours, dark doodle ink) */
+    class Wall(val name: String, val light: List<Color>, val lightInk: Color, val dark: List<Color>, val darkInk: Color)
+    val walls = listOf(
+        Wall("سپن", listOf(Color(0xFFD6E5C6), Color(0xFFBCD7CB), Color(0xFFC3D6E3)), Color(0xFF3D6B4F).copy(alpha = 0.16f),
+            listOf(Color(0xFF0E1621), Color(0xFF10202A), Color(0xFF0F1D1B)), Color.White.copy(alpha = 0.06f)),
+        Wall("آسمان", listOf(Color(0xFFCFE3F7), Color(0xFFE6F0FB), Color(0xFFD3E0F5)), Color(0xFF2A5C99).copy(alpha = 0.14f),
+            listOf(Color(0xFF0F1B2D), Color(0xFF13233A), Color(0xFF0E1A2B)), Color(0xFF8FB8FF).copy(alpha = 0.07f)),
+        Wall("هلو", listOf(Color(0xFFF9D9C8), Color(0xFFF6E6D8), Color(0xFFF3CFCF)), Color(0xFF8A4B3A).copy(alpha = 0.14f),
+            listOf(Color(0xFF22161A), Color(0xFF2A1B1F), Color(0xFF1E1418)), Color(0xFFFFB8A0).copy(alpha = 0.07f)),
+        Wall("نعنا", listOf(Color(0xFFCFEBDD), Color(0xFFE3F3EA), Color(0xFFC9E6E0)), Color(0xFF2F6B55).copy(alpha = 0.15f),
+            listOf(Color(0xFF0E1E1A), Color(0xFF11261F), Color(0xFF0D1B19)), Color(0xFF8FF0C8).copy(alpha = 0.06f)),
+        Wall("یاسی", listOf(Color(0xFFE2D9F3), Color(0xFFEEE8F8), Color(0xFFD8D3F0)), Color(0xFF5B4691).copy(alpha = 0.14f),
+            listOf(Color(0xFF18142A), Color(0xFF1E1834), Color(0xFF151226)), Color(0xFFC8B8FF).copy(alpha = 0.07f)),
+        Wall("شنی", listOf(Color(0xFFEFE6D2), Color(0xFFF6F0E3), Color(0xFFE8DDC6)), Color(0xFF7A6540).copy(alpha = 0.14f),
+            listOf(Color(0xFF1C1A14), Color(0xFF232018), Color(0xFF191711)), Color(0xFFFFE6A8).copy(alpha = 0.06f)),
+    )
+
+    /** the user's own wallpaper photo (copied into the app, scaled down to the screen) */
+    fun wallPhotoFile(ctx: android.content.Context) = java.io.File(ctx.filesDir, "wallpaper.jpg")
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun barColors(): TopAppBarColors = TopAppBarDefaults.topAppBarColors(
-        containerColor = head(),
+        containerColor = head(), scrolledContainerColor = head(),
         titleContentColor = Color.White, navigationIconContentColor = Color.White, actionIconContentColor = Color.White
     )
 
@@ -139,17 +165,36 @@ object Look {
     private val paths: List<Path> by lazy { icons.map { PathParser().parsePathString(it).toPath() } }
 
     private const val TILE = 240f
-    private val lightBrush = Brush.linearGradient(listOf(Color(0xFFD6E5C6), Color(0xFFBCD7CB), Color(0xFFC3D6E3)), start = Offset.Zero, end = Offset.Infinite)
-    private val darkBrush = Brush.linearGradient(listOf(Color(0xFF0E1621), Color(0xFF10202A), Color(0xFF0F1D1B)), start = Offset.Zero, end = Offset.Infinite)
 
-    /** the chat background: the wallpaper, or a plain color when it is turned off in Settings */
+    /** the chat background: a preset with doodles, the user's own photo, or a plain colour (Settings › ظاهر) */
     @Composable
     fun chatBackground(): Modifier {
-        val on by Prefs.wallpaper.collectAsState()
+        val style by Prefs.wallStyle.collectAsState()
         val dark = dark()
-        if (!on) return Modifier.drawBehind { drawRect(if (dark) Color(0xFF0E1621) else Color(0xFFE6EBEE)) }
-        val stroke = if (dark) Color.White.copy(alpha = 0.06f) else Color(0xFF3D6B4F).copy(alpha = 0.16f)
-        val brush = if (dark) darkBrush else lightBrush
+        val black = black()
+        if (style == Prefs.WALL_PLAIN) return Modifier.drawBehind { drawRect(if (black) Color.Black else if (dark) Color(0xFF0E1621) else Color(0xFFE6EBEE)) }
+        if (style == Prefs.WALL_PHOTO) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val ver by Prefs.wallPhotoVer.collectAsState()
+            val photo by androidx.compose.runtime.produceState<ImageBitmap?>(null, ver) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { loadWallPhoto(ctx) }
+            }
+            val p = photo
+            if (p != null) return Modifier.drawWithCache {
+                // centre-crop the photo to the screen; a dark veil in dark mode keeps the bubbles readable
+                val k = maxOf(size.width / p.width, size.height / p.height)
+                val w = (p.width * k).toInt(); val h = (p.height * k).toInt()
+                val ox = ((size.width - w) / 2).toInt(); val oy = ((size.height - h) / 2).toInt()
+                onDrawBehind {
+                    drawImage(p, dstOffset = androidx.compose.ui.unit.IntOffset(ox, oy), dstSize = androidx.compose.ui.unit.IntSize(w, h))
+                    if (dark) drawRect(Color.Black.copy(alpha = if (black) 0.5f else 0.35f))
+                }
+            }
+        }
+        val wall = walls[if (style in walls.indices) style else 0]
+        val stroke = if (dark) wall.darkInk else wall.lightInk
+        val brush = Brush.linearGradient(if (black) wall.dark.map { Color(it.red * 0.45f, it.green * 0.45f, it.blue * 0.45f) } else if (dark) wall.dark else wall.light,
+            start = Offset.Zero, end = Offset.Infinite)
         // drawn once into a bitmap per size (keyboard open / closed), so scrolling the chat costs nothing
         return Modifier.drawWithCache {
             val w = size.width.toInt().coerceAtLeast(1)
@@ -159,7 +204,7 @@ object Look {
                 drawRect(brush)
                 val k = density // one tile unit = 1 dp
                 val tile = TILE * k
-                val style = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val style2 = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 var ty = 0f
                 while (ty < this.size.height) {
                     var tx = -tile
@@ -171,7 +216,7 @@ object Look {
                             translate(cx, cy) {
                                 rotate(p.rot, pivot = Offset.Zero) {
                                     scale(p.scale * k, pivot = Offset.Zero) {
-                                        translate(-12f, -12f) { drawPath(paths[p.icon], stroke, style = style) }
+                                        translate(-12f, -12f) { drawPath(paths[p.icon], stroke, style = style2) }
                                     }
                                 }
                             }
@@ -184,6 +229,34 @@ object Look {
             onDrawBehind { drawImage(bmp) }
         }
     }
+
+    /** reads the saved wallpaper photo, scaled down so it is never much bigger than the screen */
+    fun loadWallPhoto(ctx: android.content.Context): ImageBitmap? = try {
+        val f = wallPhotoFile(ctx)
+        if (!f.exists()) null else {
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.path, o)
+            val dm = ctx.resources.displayMetrics
+            var sample = 1
+            while (o.outWidth / (sample * 2) >= dm.widthPixels && o.outHeight / (sample * 2) >= dm.heightPixels) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(f.path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+        }
+    } catch (e: Throwable) { null }
+
+    /** copies a picked photo into the app as the wallpaper (re-encoded, at most 2048 px on the long side) */
+    fun saveWallPhoto(ctx: android.content.Context, uri: android.net.Uri): Boolean = try {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 2048) sample *= 2
+        val b = ctx.contentResolver.openInputStream(uri)?.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+        if (b == null) false else {
+            wallPhotoFile(ctx).outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            true
+        }
+    } catch (e: Throwable) { false }
 }
 
 /**

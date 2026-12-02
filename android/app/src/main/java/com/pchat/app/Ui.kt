@@ -40,6 +40,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,16 @@ object Ui {
     /** a short tap felt in the hand (follows the phone's own touch-vibration setting) */
     fun tick(h: HapticFeedback) = h.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     fun press(h: HapticFeedback) = h.performHapticFeedback(HapticFeedbackType.LongPress)
+
+    /** 1.30: how far down the screen (0..1) the tapped chat card was; the chat screen grows out of that spot and shrinks back into it */
+    @Volatile var openOrigin = 0.5f
+    fun openFrom(c: androidx.compose.ui.layout.LayoutCoordinates) {
+        try {
+            val h = c.findRootCoordinates().size.height.toFloat()
+            val y = c.boundsInWindow().center.y
+            if (h > 0f) openOrigin = (y / h).coerceIn(0.05f, 0.95f)
+        } catch (e: Exception) { }
+    }
 }
 
 /** A friendly empty screen: a round picture, a line that says what is missing, what to do, and a button for it. */
@@ -96,10 +108,12 @@ fun shimmer(): Brush {
 fun SkeletonRows(n: Int = 7) {
     val b = shimmer()
     val widths = remember { listOf(0.55f to 0.8f, 0.4f to 0.7f, 0.62f to 0.5f, 0.35f to 0.75f, 0.5f to 0.6f, 0.45f to 0.82f, 0.58f to 0.66f) }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().padding(top = 6.dp)) {
         repeat(n) { i ->
             val (a, c) = widths[i % widths.size]
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            // 1.30: placeholder cards, the same shape as the chat list's cards
+            Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().clip(Polish.cardShape).background(Polish.cardBrush())
+                .padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(52.dp).clip(CircleShape).background(b))
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
