@@ -795,6 +795,7 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                   // 1.13: send / voice button on the right (the start side in RTL), under a right thumb
                   val micMode = rec != null || (text.isBlank() && editing == null && reqState != "out")
                   val btnColor by animateColorAsState(if (rec != null) Color(0xFFE53935) else MaterialTheme.colorScheme.primary, label = "sendBg")
+                  val sendSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                   if (rec != null && recLocked) {
                     Box(
                         Modifier.size(50.dp).shadow(3.dp, CircleShape).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
@@ -834,7 +835,6 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                         Icon(SIcons.mic, contentDescription = "پیام صوتی", tint = Color.White, modifier = Modifier.size(24.dp).scale(pulse))
                     }
                   } else
-                    val sendSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                     Box(
                         // 1.30: the send key springs under the finger
                         Modifier.size(50.dp).springPress(sendSrc, 0.86f).shadow(3.dp, CircleShape).clip(CircleShape).background(btnColor)
