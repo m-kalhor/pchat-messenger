@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         Engine.init(this)
         deepLink.value = intent.getStringExtra("convo")
-        if (intent.getBooleanExtra("update", false)) Updater.showAgain()
+        if (intent.getBooleanExtra("update", false)) Updater.showAgain(this)
         setContent { PChatTheme { App(deepLink) } }
     }
 
@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         deepLink.value = intent.getStringExtra("convo")
-        if (intent.getBooleanExtra("update", false)) Updater.showAgain()
+        if (intent.getBooleanExtra("update", false)) Updater.showAgain(this)
     }
 
     override fun onStart() { super.onStart(); Engine.appVisible = true; Engine.setActive(true); AppLock.onAppStart(); Engine.refreshDirectory() }

@@ -47,8 +47,8 @@ android {
         applicationId = if (appIdSuffix != null) "com.pchat.app.$appIdSuffix" else "com.pchat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 37
-        versionName = "1.30.0"
+        versionCode = 38
+        versionName = "1.31.0"
 
         buildConfigField("String", "SERVER_HOST", "\"$serverHost\"")
         buildConfigField("int", "SERVER_PORT", "$serverPort")
@@ -139,5 +139,7 @@ dependencies {
     implementation(libs.webrtc)
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
+    // 1.31: Café Bazaar's update SDK (asks the Bazaar app for a newer version, opens its update/install screen)
+    "bazaarImplementation"("com.github.cafebazaar:BazaarUpdater:1.2.0")
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

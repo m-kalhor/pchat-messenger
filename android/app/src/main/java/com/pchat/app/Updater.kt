@@ -44,7 +44,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** A newer APK on the server, or (1.28.1, Bazaar build) a newer version on Café Bazaar ([store] = its page). */
-data class AppUpdate(val code: Long, val name: String, val size: Long, val notes: List<String> = emptyList(), val store: String? = null)
+data class AppUpdate(val code: Long, val name: String, val size: Long, val notes: List<String> = emptyList(), val store: String? = null,
+                     /** 1.31, Bazaar build: Bazaar already downloaded it, only the install is left */
+                     val downloaded: Boolean = false)
 
 /**
  * 1.9: in-app updates. The server reads the version of the APK the admin uploaded (/api/app/version);
@@ -67,17 +69,30 @@ object Updater {
     suspend fun checkAndNotify(ctx: Context, visible: Boolean) {
         val u = check(ctx) ?: return
         offer.value = u
+        // 1.31: on Wi-Fi the direct build fetches the APK in the background and says «آماده نصب» once it is here
+        if (autoDownload(ctx, u)) return
         if (visible) return
+        notifyUpdate(ctx, u, ready = readyFile(ctx, u) != null)
+    }
+
+    private fun notifyUpdate(ctx: Context, u: AppUpdate, ready: Boolean) {
         val prefs = Engine.prefs
-        if (prefs.getLong("update_notified", 0L) >= u.code) return
+        // 1.31: own keys for Bazaar and for «دانلود شد»: one notification of each kind per version
+        val key = if (u.store != null) "update_notified_bz" else if (ready) "update_notified_ready" else "update_notified"
+        if (prefs.getLong(key, 0L) >= u.code) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val i = Intent(ctx, MainActivity::class.java).putExtra("update", true)
             .apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP }
         val pi = PendingIntent.getActivity(ctx, 7704, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val body = (if (u.store != null) "نسخهٔ ${u.name} در کافه‌بازار آمده است." else "نسخهٔ ${u.name} آماده است.") +
-            " برای به‌روزرسانی بزنید. پیام‌ها و تنظیمات پاک نمی‌شوند."
+        val v = if (u.name.isNotBlank()) "نسخهٔ ${u.name}" else "نسخهٔ تازه"
+        val body = when {
+            u.store != null && u.downloaded -> "$v را کافه‌بازار دانلود کرده است. برای نصب بزنید."
+            u.store != null -> "$v در کافه‌بازار آمده است. برای به‌روزرسانی از بازار بزنید."
+            ready -> "$v دانلود شد. برای نصب بزنید."
+            else -> "$v آماده است. برای به‌روزرسانی بزنید."
+        } + " پیام‌ها و تنظیمات پاک نمی‌شوند."
         val n = NotificationCompat.Builder(ctx, Prefs.messageChannel(ctx))
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("⬆️ نسخهٔ تازهٔ ${BuildConfig.APP_NAME} آمده است")
@@ -87,14 +102,23 @@ object Updater {
             .setContentIntent(pi)
             .build()
         try { NotificationManagerCompat.from(ctx).notify(7704, n) } catch (e: SecurityException) { return }
-        prefs.edit().putLong("update_notified", u.code).apply()
+        prefs.edit().putLong(key, u.code).apply()
     }
 
-    /** The app was opened from the update notification: show the offer again even if «بعداً» was pressed. */
-    fun showAgain() {
+    /**
+     * The app was opened from the update notification: show the offer again even if «بعداً» was pressed.
+     * 1.31, Bazaar build: goes straight to Bazaar's update (or install) screen.
+     */
+    fun showAgain(act: Context) {
         dismissed = 0L
         try { NotificationManagerCompat.from(Engine.app).cancel(7704) } catch (e: Exception) { }
-        Engine.scope.launch { check(Engine.app)?.let { offer.value = it } }
+        Engine.scope.launch {
+            val u = check(Engine.app) ?: return@launch
+            offer.value = u
+            if (u.store != null) withContext(Dispatchers.Main) {
+                if (StoreUpdate.open(act, u.downloaded, u.store) || openStore(act, u.store)) { dismissed = u.code; offer.value = null }
+            }
+        }
     }
 
     fun installedCode(ctx: Context): Long = try {
@@ -118,14 +142,7 @@ object Updater {
 
     /** The newer version on the server (or on Bazaar), or null (none, older, or the server cannot be reached). */
     suspend fun check(ctx: Context): AppUpdate? = withContext(Dispatchers.IO) {
-        if (fromBazaar) return@withContext try {
-            val o = Api.appVersion("bazaar")
-            val name = if (o.isNull("name")) "" else o.optString("name")
-            val code = nameCode(name)
-            val na = o.optJSONArray("notes")
-            val notes = if (na == null) emptyList() else (0 until na.length()).map { na.optString(it) }.filter { it.isNotBlank() }
-            if (code > 0 && code > nameCode(installedName(ctx))) AppUpdate(code, name, 0L, notes, o.optString("url").ifBlank { BAZAAR_PAGE }) else null
-        } catch (e: Exception) { null }
+        if (fromBazaar) return@withContext checkBazaar(ctx)
         try {
             val o = Api.appVersion()
             if (o.isNull("code")) return@withContext null
@@ -136,19 +153,131 @@ object Updater {
         } catch (e: Exception) { null }
     }
 
-    private fun apkFile(ctx: Context) = File(File(ctx.filesDir, "media"), "sepan-update.apk")
+    /**
+     * 1.31, Bazaar build: asks the Bazaar app on the phone first (its official update service: newer version
+     * there, or already downloaded by Bazaar); when Bazaar cannot answer, the version our server read from
+     * the Bazaar web page. Our server also gives the version name and its «تازه‌ها» lines.
+     */
+    private suspend fun checkBazaar(ctx: Context): AppUpdate? {
+        val srv = try {
+            val o = Api.appVersion("bazaar")
+            val name = if (o.isNull("name")) "" else o.optString("name")
+            val na = o.optJSONArray("notes")
+            Triple(name, if (na == null) emptyList() else (0 until na.length()).map { na.optString(it) }.filter { it.isNotBlank() },
+                o.optString("url").ifBlank { BAZAAR_PAGE })
+        } catch (e: Exception) { null }
+        val mine = nameCode(installedName(ctx))
+        val srvNewer = srv != null && nameCode(srv.first) > 0 && nameCode(srv.first) > mine
+        val st = try { StoreUpdate.check(ctx) } catch (e: Exception) { null }
+        if (st != null && !st.available) return null
+        if (st == null && !srvNewer) return null
+        // the code only tells versions apart for «بعداً» and «one notification per version»
+        val code = installedCode(ctx) + 1
+        return AppUpdate(code, if (srvNewer) srv!!.first else "", 0L, if (srvNewer) srv!!.second else emptyList(),
+            srv?.third ?: BAZAAR_PAGE, downloaded = st?.downloaded == true)
+    }
 
-    /** Downloads the APK; returns the file or throws. */
-    suspend fun download(ctx: Context): File = withContext(Dispatchers.IO) {
+    private fun apkFile(ctx: Context) = File(File(ctx.filesDir, "media"), "sepan-update.apk")
+    private fun partFile(ctx: Context) = File(File(ctx.filesDir, "media"), "sepan-update.part")
+
+    /** 1.31: the APK of [u] when it is already downloaded and complete. */
+    fun readyFile(ctx: Context, u: AppUpdate): File? {
+        if (u.store != null) return null
         val f = apkFile(ctx)
-        f.parentFile?.mkdirs()
+        return f.takeIf { it.isFile && Engine.prefs.getLong("update_ready", 0L) == u.code && (u.size <= 0 || it.length() == u.size) }
+    }
+
+    private val downloading = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * Downloads the APK of [u] (1.31: continues an interrupted download of the same version); returns the
+     * file or throws. [bg]: in the background, with a progress notification.
+     */
+    suspend fun download(ctx: Context, u: AppUpdate, bg: Boolean = false): File = withContext(Dispatchers.IO) {
+        readyFile(ctx, u)?.let { return@withContext it }
+        if (!downloading.compareAndSet(false, true)) throw IllegalStateException("busy")
+        val part = partFile(ctx)
+        part.parentFile?.mkdirs()
+        val prefs = Engine.prefs
+        if (prefs.getLong("update_part", 0L) != u.code) { part.delete(); prefs.edit().putLong("update_part", u.code).apply() }
         progress.value = 0f
+        var shown = -1
         try {
-            Api.downloadApk(f) { done, total -> if (total > 0) progress.value = done.toFloat() / total }
+            Api.downloadApk(part) { done, total ->
+                if (total > 0) {
+                    val p = done.toFloat() / total
+                    progress.value = p
+                    val pc = (p * 100).toInt()
+                    if (bg && pc != shown && pc % 5 == 0) { shown = pc; progressNote(ctx, u, pc) }
+                }
+            }
+            if (u.size > 0 && part.length() != u.size) { part.delete(); throw java.io.IOException("size") }
+            val f = apkFile(ctx)
+            f.delete()
+            if (!part.renameTo(f)) throw java.io.IOException("rename")
+            prefs.edit().putLong("update_ready", u.code).apply()
             f
-        } catch (e: Exception) {
-            f.delete(); throw e
-        } finally { progress.value = null }
+        } finally {
+            progress.value = null
+            downloading.set(false)
+            if (bg) try { NotificationManagerCompat.from(ctx).cancel(7706) } catch (e: Exception) { }
+        }
+    }
+
+    private fun progressNote(ctx: Context, u: AppUpdate, pc: Int) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val n = NotificationCompat.Builder(ctx, Prefs.messageChannel(ctx))
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("دانلود نسخهٔ ${u.name} ${BuildConfig.APP_NAME}")
+            .setProgress(100, pc, false)
+            .setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+            .build()
+        try { NotificationManagerCompat.from(ctx).notify(7706, n) } catch (e: SecurityException) { }
+    }
+
+    /** True on Wi-Fi or another unmetered network. */
+    private fun unmetered(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        cm.activeNetwork != null && !cm.isActiveNetworkMetered
+    } catch (e: Exception) { false }
+
+    /**
+     * 1.31 (direct build): on Wi-Fi, downloads [u] in the background; once it is complete the offer shows
+     * «نصب» and, when the app is not on screen, one notification says it is ready. True when it started.
+     */
+    private fun autoDownload(ctx: Context, u: AppUpdate): Boolean {
+        if (fromBazaar || !ApkInstall.SUPPORTED || readyFile(ctx, u) != null || downloading.get() || !unmetered(ctx)) return false
+        Engine.scope.launch {
+            try {
+                download(ctx, u, bg = true)
+                offer.value = u
+                if (!Engine.appVisible) notifyUpdate(ctx, u, ready = true)
+            } catch (e: Exception) { } // tried again on the next connection; the dialog can still download it
+        }
+        return true
+    }
+
+    /** 1.31: right after an update: «سپن به‌روز شد»; a tap opens the app (Android does not let it open itself). */
+    fun updatedNote(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val i = Intent(ctx, MainActivity::class.java).apply { flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP }
+        val pi = PendingIntent.getActivity(ctx, 7707, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(ctx, Prefs.messageChannel(ctx))
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("${BuildConfig.APP_NAME} به نسخهٔ ${installedName(ctx)} به‌روز شد")
+            .setContentText("برای باز کردن بزنید.")
+            .setAutoCancel(true).setOnlyAlertOnce(true).setSilent(true)
+            .setContentIntent(pi)
+            .build()
+        try { NotificationManagerCompat.from(ctx).notify(7704, n) } catch (e: SecurityException) { }
+    }
+
+    /** 1.31: Android refused the install; the file is fetched again next time. */
+    fun installFailed(ctx: Context) {
+        try { apkFile(ctx).delete() } catch (e: Exception) { }
+        Engine.prefs.edit().remove("update_ready").apply()
     }
 
     fun canInstall(ctx: Context): Boolean = ApkInstall.canInstall(ctx)
@@ -180,8 +309,13 @@ object Updater {
         if (notes.isNotEmpty()) whatsNew.value = name to notes
     }
 
-    /** Removes a downloaded APK once the new version runs. */
-    fun cleanup(ctx: Context) { try { apkFile(ctx).delete() } catch (e: Exception) { } }
+    /** Removes a downloaded APK once that version (or a newer one) runs; 1.31 keeps one still waiting to be installed. */
+    fun cleanup(ctx: Context) {
+        val ready = Engine.prefs.getLong("update_ready", 0L)
+        if (ready > installedCode(ctx)) return
+        try { apkFile(ctx).delete(); partFile(ctx).delete() } catch (e: Exception) { }
+        Engine.prefs.edit().remove("update_ready").remove("update_part").apply()
+    }
 }
 
 /** The update offer: «دانلود» downloads and opens the installer, «بعداً» just closes it. */
@@ -190,9 +324,11 @@ fun UpdateDialog(u: AppUpdate, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val prog by Updater.progress.collectAsState()
-    var file by remember { mutableStateOf<File?>(null) }
+    var file by remember(u) { mutableStateOf(Updater.readyFile(ctx, u)) }
     var err by remember { mutableStateOf<String?>(null) }
     val busy = prog != null
+    // 1.31: a download running in the background finished while the dialog is open
+    androidx.compose.runtime.LaunchedEffect(prog) { if (prog == null && file == null) file = Updater.readyFile(ctx, u) }
     if (u.store != null) { BazaarUpdateDialog(u, onClose); return }
     val install = {
         val f = file
@@ -201,7 +337,10 @@ fun UpdateDialog(u: AppUpdate, onClose: () -> Unit) {
                 Toast.makeText(ctx, "اجازهٔ «نصب برنامه‌های ناشناس» را برای ${BuildConfig.APP_NAME} روشن کنید و برگردید، بعد «نصب» را بزنید", Toast.LENGTH_LONG).show()
                 Updater.openInstallPermission(ctx)
             } else {
-                try { Updater.install(ctx, f) } catch (e: Exception) { err = "صفحهٔ نصب باز نشد" }
+                try { Updater.install(ctx, f) } catch (e: Exception) {
+                    err = (e as? IllegalStateException)?.message ?: "صفحهٔ نصب باز نشد"
+                    if (e is IllegalStateException) { Updater.installFailed(ctx); file = null }
+                }
             }
         }
     }
@@ -220,7 +359,7 @@ fun UpdateDialog(u: AppUpdate, onClose: () -> Unit) {
                     LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth())
                     Text("${(it * 100).toInt()}٪", fontSize = 12.sp)
                 }
-                if (file != null && !busy) Text("دانلود تمام شد. «نصب» را بزنید.", fontSize = 13.sp)
+                if (file != null && !busy) Text("دانلود شده است. «نصب» را بزنید؛ اندروید یک بار تأیید می‌خواهد.", fontSize = 13.sp)
                 err?.let { Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error) }
             }
         },
@@ -229,7 +368,7 @@ fun UpdateDialog(u: AppUpdate, onClose: () -> Unit) {
             else TextButton(enabled = !busy, onClick = {
                 err = null
                 scope.launch {
-                    try { file = Updater.download(ctx); install() } catch (e: Exception) { err = "دانلود نشد؛ اتصال را بررسی کنید و دوباره بزنید" }
+                    try { file = Updater.download(ctx, u); install() } catch (e: Exception) { err = "دانلود نشد؛ اتصال را بررسی کنید و دوباره بزنید (از همان‌جا ادامه می‌دهد)" }
                 }
             }) { Text("دانلود") }
         },
@@ -320,7 +459,10 @@ private fun BazaarUpdateDialog(u: AppUpdate, onClose: () -> Unit) {
         title = { Text("نسخهٔ تازهٔ ${BuildConfig.APP_NAME}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("نسخهٔ ${u.name} در کافه‌بازار آمده است. نسخهٔ فعلی شما ${Updater.installedName(ctx)} است.", fontSize = 14.sp)
+                val v = if (u.name.isNotBlank()) "نسخهٔ ${u.name}" else "نسخهٔ تازه‌ای"
+                Text(
+                    (if (u.downloaded) "$v را کافه‌بازار دانلود کرده است و فقط نصب مانده." else "$v در کافه‌بازار آمده است.") +
+                        " نسخهٔ فعلی شما ${Updater.installedName(ctx)} است.", fontSize = 14.sp)
                 if (u.notes.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("تازه‌ها و اصلاح‌ها:", fontSize = 13.sp)
                     for (n in u.notes) Text("• $n", fontSize = 13.sp)
@@ -330,9 +472,9 @@ private fun BazaarUpdateDialog(u: AppUpdate, onClose: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                if (Updater.openStore(ctx, u.store)) onClose()
+                if (StoreUpdate.open(ctx, u.downloaded, u.store ?: Updater.BAZAAR_PAGE) || Updater.openStore(ctx, u.store)) onClose()
                 else Toast.makeText(ctx, "کافه‌بازار باز نشد", Toast.LENGTH_SHORT).show()
-            }) { Text("به‌روزرسانی از بازار") }
+            }) { Text(if (u.downloaded) "نصب از بازار" else "به‌روزرسانی از بازار") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("بعداً") } }
     )

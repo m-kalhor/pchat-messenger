@@ -204,16 +204,25 @@ object Api {
         return if (a == null) emptyList() else (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
     }
 
-    /** 1.9: downloads the server's APK into [dest], reporting (bytes, total) */
+    /**
+     * 1.9: downloads the server's APK into [dest], reporting (bytes, total).
+     * 1.31: resumes a partly downloaded [dest] with a Range request (the server answers 206); a server
+     * that sends the whole file again (200) starts it over.
+     */
     fun downloadApk(dest: java.io.File, onProgress: (Long, Long) -> Unit) {
-        client.newCall(Request.Builder().url(Config.BASE + "/download/sepan.apk").get().build()).execute().use { resp ->
+        val have = if (dest.isFile) dest.length() else 0L
+        val rb = Request.Builder().url(Config.BASE + "/download/sepan.apk").get()
+        if (have > 0) rb.header("Range", "bytes=$have-")
+        streamClient.newCall(rb.build()).execute().use { resp ->
+            if (resp.code == 416) return // already complete
             if (!resp.isSuccessful) throw HttpError(resp.code, resp.body?.string() ?: "")
             val body = resp.body ?: throw IOException("empty")
-            val total = body.contentLength()
-            dest.outputStream().use { out ->
+            val resumed = resp.code == 206 && have > 0
+            val total = if (resumed) have + body.contentLength() else body.contentLength()
+            java.io.FileOutputStream(dest, resumed).use { out ->
                 body.byteStream().use { inp ->
                     val buf = ByteArray(64 * 1024)
-                    var done = 0L
+                    var done = if (resumed) have else 0L
                     while (true) {
                         val n = inp.read(buf)
                         if (n < 0) break
