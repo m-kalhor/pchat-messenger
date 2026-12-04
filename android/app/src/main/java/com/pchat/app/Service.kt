@@ -83,11 +83,13 @@ class MessengerService : Service() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             Engine.init(context)
             if (Engine.loggedIn.value) {
-                ContextCompat.startForegroundService(context, Intent(context, MessengerService::class.java))
+                // 1.31: also right after an update, so messages keep arriving without opening the app
+                try { ContextCompat.startForegroundService(context, Intent(context, MessengerService::class.java)) } catch (e: Exception) { }
             }
+            if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) Updater.updatedNote(context)
         }
     }
 }

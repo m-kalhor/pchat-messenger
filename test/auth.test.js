@@ -176,3 +176,17 @@ test('the APK is served when the admin put one in place', async () => {
   assert.deepEqual(r.data, apk);
   assert.equal((await S.api(null, 'GET', '/api/auth/config')).data.apk, true);
 });
+
+test('1.31: an interrupted APK download resumes with Range', async () => {
+  const fs = require('node:fs');
+  const apk = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(3000, 9)]);
+  fs.writeFileSync(require('node:path').join(S.app.dataDir, 'apk', 'sepan.apk'), apk);
+  const r = await S.api(null, 'GET', '/download/sepan.apk', undefined, { Range: 'bytes=1000-' });
+  assert.equal(r.status, 206);
+  assert.equal(r.headers.get('content-range'), `bytes 1000-${apk.length - 1}/${apk.length}`);
+  assert.deepEqual(Buffer.from(r.data), apk.subarray(1000));
+  assert.equal((await S.api(null, 'GET', '/download/sepan.apk', undefined, { Range: `bytes=${apk.length}-` })).status, 416);
+  const full = await S.api(null, 'GET', '/download/sepan.apk', undefined, { Range: 'bytes=0-10,20-30' });
+  assert.equal(full.status, 200, 'other range forms get the whole file');
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+});

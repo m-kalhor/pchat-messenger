@@ -675,12 +675,23 @@ function apkInfo() {
 function serveApk(req, res) {
   const info = apkInfo();
   if (!info) return send(res, 404, { error: 'no_apk' });
-  res.writeHead(200, {
-    'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': info.size,
+  const head = {
+    'Content-Type': 'application/vnd.android.package-archive', 'Accept-Ranges': 'bytes',
     'Content-Disposition': 'attachment; filename="sepan.apk"', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff',
-  });
+  };
+  // 1.31: "Range: bytes=N-" resumes an interrupted in-app download (one open-ended range only)
+  let start = 0;
+  const m = /^bytes=(\d+)-$/.exec(String(req.headers.range || ''));
+  if (m) {
+    start = Number(m[1]);
+    if (!(start < info.size)) {
+      res.writeHead(416, { ...head, 'Content-Range': `bytes */${info.size}` });
+      return res.end();
+    }
+    res.writeHead(206, { ...head, 'Content-Length': info.size - start, 'Content-Range': `bytes ${start}-${info.size - 1}/${info.size}` });
+  } else res.writeHead(200, { ...head, 'Content-Length': info.size });
   if (req.method === 'HEAD') return res.end();
-  const rs = fs.createReadStream(APK);
+  const rs = fs.createReadStream(APK, { start });
   rs.on('error', () => res.destroy());
   res.on('close', () => rs.destroy());
   rs.pipe(res);
