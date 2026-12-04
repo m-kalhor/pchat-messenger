@@ -159,12 +159,12 @@ object Updater {
      * the Bazaar web page. Our server also gives the version name and its «تازه‌ها» lines.
      */
     private suspend fun checkBazaar(ctx: Context): AppUpdate? {
-        val srv = try {
+        val srv: Triple<String, List<String>, String>? = try {
             val o = Api.appVersion("bazaar")
             val name = if (o.isNull("name")) "" else o.optString("name")
             val na = o.optJSONArray("notes")
-            Triple(name, if (na == null) emptyList() else (0 until na.length()).map { na.optString(it) }.filter { it.isNotBlank() },
-                o.optString("url").ifBlank { BAZAAR_PAGE })
+            val notes: List<String> = if (na == null) emptyList() else (0 until na.length()).map { na.optString(it) }.filter { it.isNotBlank() }
+            Triple(name, notes, o.optString("url").ifBlank { BAZAAR_PAGE })
         } catch (e: Exception) { null }
         val mine = nameCode(installedName(ctx))
         val srvNewer = srv != null && nameCode(srv.first) > 0 && nameCode(srv.first) > mine
