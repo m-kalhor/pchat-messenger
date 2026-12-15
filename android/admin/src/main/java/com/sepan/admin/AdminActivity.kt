@@ -53,7 +53,8 @@ import java.security.UnrecoverableKeyException
  *  - First time: the normal panel sign-in (password + authenticator code). Right after it the app offers to
  *    pair this phone: a Keystore key is made and its public half registered on the server.
  *  - Then: opening the app asks for the fingerprint / screen lock, signs the server's challenge with the key
- *    and opens the panel. Back from the background after LOCK_AFTER_MS asks again.
+ *    and opens the panel after the user confirms the successful sign-in. Back from the background after
+ *    LOCK_AFTER_MS asks again.
  *  - The panel page talks to the app through window.SepanAdmin (paired / unlock / loggedIn / loggedOut).
  */
 class AdminActivity : Activity() {
@@ -70,6 +71,7 @@ class AdminActivity : Activity() {
 
     @Volatile private var busy = false
     private var passwordMode = false // the user chose «ورود با رمز» on the lock screen
+    private var awaitingLoginConfirmation = false
     private var pageLoaded = false
     private var stoppedAt = 0L
     private var updateOffered = false
@@ -118,7 +120,9 @@ class AdminActivity : Activity() {
             }
             override fun onPageFinished(view: WebView, url: String) { pageLoaded = true }
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                if (request.isForMainFrame) showLock("سرور در دسترس نیست. اینترنت را بررسی کنید و دوباره بزنید.", retry = true)
+                if (request.isForMainFrame && !awaitingLoginConfirmation) {
+                    showLock("سرور در دسترس نیست. اینترنت را بررسی کنید و دوباره بزنید.", retry = true)
+                }
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -173,6 +177,7 @@ class AdminActivity : Activity() {
     private fun versionCode(): Long = try { PackageInfoCompat.getLongVersionCode(packageManager.getPackageInfo(packageName, 0)) } catch (e: Exception) { 0L }
 
     private fun showLock(msg: String, retry: Boolean = false) {
+        awaitingLoginConfirmation = false
         lock.visibility = View.VISIBLE
         status.text = msg
         unlockBtn.visibility = if (paired) View.VISIBLE else View.GONE
@@ -182,7 +187,28 @@ class AdminActivity : Activity() {
         passBtn.visibility = if (paired) View.VISIBLE else View.GONE
     }
 
-    private fun hideLock() { lock.visibility = View.GONE }
+    private fun hideLock() {
+        awaitingLoginConfirmation = false
+        lock.visibility = View.GONE
+        web.visibility = View.VISIBLE
+    }
+
+    private fun showLoginSuccess(continueToPanel: () -> Unit) {
+        if (awaitingLoginConfirmation || isFinishing || isDestroyed) return
+        awaitingLoginConfirmation = true
+        lock.visibility = View.VISIBLE
+        web.visibility = View.INVISIBLE
+        status.text = "ورود موفق"
+        passBtn.visibility = View.GONE
+        unlockBtn.visibility = View.VISIBLE
+        unlockBtn.text = "تأیید"
+        unlockBtn.setOnClickListener {
+            if (awaitingLoginConfirmation) {
+                hideLock()
+                continueToPanel()
+            }
+        }
+    }
 
     private fun loadPanel(force: Boolean) {
         if (force || !pageLoaded) web.loadUrl(Net.BASE + "/") else web.reload()
@@ -210,15 +236,23 @@ class AdminActivity : Activity() {
 
     inner class Bridge {
         @JavascriptInterface fun paired(): Boolean = paired && !passwordMode
-        @JavascriptInterface fun unlock() { runOnUiThread { if (!busy) { showLock(""); this@AdminActivity.unlock() } } }
-        @JavascriptInterface fun loggedIn() { runOnUiThread { afterPasswordLogin() } }
+        @JavascriptInterface fun unlock() {
+            runOnUiThread {
+                if (!busy && !awaitingLoginConfirmation) {
+                    showLock("")
+                    this@AdminActivity.unlock()
+                }
+            }
+        }
+        @JavascriptInterface fun loggedIn() { runOnUiThread { showLoginSuccess { afterPasswordLogin() } } }
         /** «ثبت همین گوشی» in «حساب مدیر», also after «نه، با رمز» was chosen once */
         @JavascriptInterface fun pairNow() { runOnUiThread { prefs.edit().remove("pair_declined").apply(); afterPasswordLogin() } }
         @JavascriptInterface fun loggedOut() {
             runOnUiThread {
                 CookieManager.getInstance().removeAllCookies(null)
                 passwordMode = false
-                if (paired) { web.loadUrl("about:blank"); pageLoaded = false; showLock("پنل قفل شد.") } else loadPanel(true)
+                if (paired) { web.loadUrl("about:blank"); pageLoaded = false; showLock("پنل قفل شد.") }
+                else { hideLock(); loadPanel(true) }
             }
         }
     }
@@ -356,8 +390,10 @@ class AdminActivity : Activity() {
                 }
                 if (result == null) {
                     passwordMode = false
-                    hideLock(); loadPanel(true)
-                    checkUpdate()
+                    showLoginSuccess {
+                        loadPanel(true)
+                        checkUpdate()
+                    }
                 } else if (forget) {
                     AlertDialog.Builder(this).setTitle("${BuildConfig.APP_NAME} مدیر").setMessage(result).setPositiveButton("باشه", null).show()
                     hideLock(); loadPanel(true)
