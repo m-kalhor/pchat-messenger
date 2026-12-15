@@ -22,6 +22,7 @@ import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.Delete
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -32,6 +33,11 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.CancellationSignal
+import android.view.WindowInsets as PlatformWindowInsets
+import android.view.WindowInsetsAnimationControlListener
+import android.view.WindowInsetsAnimationController
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -56,15 +62,19 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -109,6 +119,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -121,6 +132,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -153,6 +165,45 @@ import java.io.File
 import android.net.Uri
 import androidx.compose.material3.Switch
 import androidx.compose.foundation.layout.heightIn
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FinishChatKeyboardOpening(input: MutableInteractionSource, enabled: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !enabled) return
+    val focused by input.collectIsFocusedAsState()
+    if (!focused) return
+
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val source = WindowInsets.imeAnimationSource
+    val target = WindowInsets.imeAnimationTarget
+    LaunchedEffect(view, density, source, target) {
+        var pending: CancellationSignal? = null
+        try {
+            // Let the text field ask Android to open the keyboard as usual. Only shorten a show
+            // transition that has started, so Back, hardware keyboards and other fields behave normally.
+            snapshotFlow { source.getBottom(density) == 0 && target.getBottom(density) > 0 }
+                .collect { opening ->
+                    val controller = view.windowInsetsController
+                    if (!opening || pending != null || controller == null || !view.hasWindowFocus()) return@collect
+                    val signal = CancellationSignal()
+                    pending = signal
+                    controller.controlWindowInsetsAnimation(PlatformWindowInsets.Type.ime(), 0, null, signal,
+                        object : WindowInsetsAnimationControlListener {
+                            override fun onReady(animation: WindowInsetsAnimationController, types: Int) {
+                                animation.finish(true)
+                            }
+
+                            override fun onFinished(animation: WindowInsetsAnimationController) { pending = null }
+
+                            override fun onCancelled(animation: WindowInsetsAnimationController?) { pending = null }
+                        })
+                }
+        } finally {
+            pending?.cancel()
+        }
+    }
+}
 
 private fun openFile(ctx: Context, path: String, mime: String?) {
     try {
@@ -888,6 +939,7 @@ fun ChatScreen(convo: String, onBack: () -> Unit, onOpenUser: (String) -> Unit =
                         )
                     }
                   } else {
+                    FinishChatKeyboardOpening(inputTouch, enabled = !emojiOpen)
                     TextField(
                         // keep the cursor/selection so emoji go where the cursor is; `text` stays the source of truth
                         value = if (field.text == text) field else TextFieldValue(text, TextRange(text.length)),
