@@ -47,8 +47,8 @@ android {
         applicationId = if (appIdSuffix != null) "com.pchat.app.$appIdSuffix" else "com.pchat.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 38
-        versionName = "1.31.0"
+        versionCode = 39
+        versionName = "1.31.1"
 
         buildConfigField("String", "SERVER_HOST", "\"$serverHost\"")
         buildConfigField("int", "SERVER_PORT", "$serverPort")
